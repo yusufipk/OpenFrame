@@ -3,6 +3,7 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import * as tus from 'tus-js-client';
+import { BUNNY_TUS_OPTIONS } from '@/lib/client/bunny-tus';
 import {
   parseVideoUrl,
   getThumbnailUrl,
@@ -135,8 +136,7 @@ export function useVersionActions({
     await new Promise((resolve, reject) => {
       setNewVersionUploadStatus('Uploading video...');
       const upload = new tus.Upload(file, {
-        endpoint: 'https://video.bunnycdn.com/tusupload',
-        retryDelays: [0, 3000, 5000, 10000, 20000],
+        ...BUNNY_TUS_OPTIONS,
         headers: {
           AuthorizationSignature: signature,
           AuthorizationExpire: expirationTime.toString(),

@@ -1,6 +1,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import crypto from 'crypto';
-import { createBunnyUploadToken, verifyBunnyUploadToken } from '@/lib/bunny-upload-token';
+import {
+  BUNNY_UPLOAD_TTL_SECONDS,
+  createBunnyUploadToken,
+  verifyBunnyUploadToken,
+} from '@/lib/bunny-upload-token';
 
 const SECRET = 'bunny-upload-token-test-secret';
 const OTHER_SECRET = 'a-completely-different-secret';
@@ -81,14 +85,14 @@ describe('createBunnyUploadToken', () => {
       pid: 'project-1',
       vid: 'video-1',
       iat: NOW_SECONDS,
-      exp: NOW_SECONDS + ONE_HOUR,
+      exp: NOW_SECONDS + BUNNY_UPLOAD_TTL_SECONDS,
     });
   });
 
-  it('defaults to a one hour lifetime', () => {
+  it('defaults to the shared Bunny upload lifetime of six hours', () => {
     const payload = decodePayload(createBunnyUploadToken(SUBJECT));
 
-    expect((payload.exp as number) - (payload.iat as number)).toBe(3600);
+    expect((payload.exp as number) - (payload.iat as number)).toBe(6 * 3600);
   });
 
   it('honours an explicit ttl', () => {

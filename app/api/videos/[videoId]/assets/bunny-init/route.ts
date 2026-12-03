@@ -4,6 +4,7 @@ import { NextRequest } from 'next/server';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { rateLimit } from '@/lib/rate-limit';
 import {
+  BUNNY_UPLOAD_TTL_SECONDS,
   createBunnyUploadToken,
   readBunnyUploadGrant,
   type BunnyUploadGrant,
@@ -31,9 +32,11 @@ import { parseDeclaredUploadSize } from '@/lib/upload-size';
 
 type RouteParams = { params: Promise<{ videoId: string }> };
 
-// Matches the project video path: long enough to outlive a slow upload and
-// Bunny's own reporting delay.
-const BUNNY_RESERVATION_TTL_MS = 2 * 60 * 60 * 1000;
+// Matches the project video path: the hold lasts as long as the signature and
+// grant that let a member's upload finish.
+const BUNNY_RESERVATION_TTL_MS = BUNNY_UPLOAD_TTL_SECONDS * 1000;
+// A guest's upload keeps the shorter window its token and hold already had.
+const GUEST_BUNNY_UPLOAD_TTL_SECONDS = 60 * 60;
 
 /**
  * A guest's hold lapses sooner than a member's.
@@ -151,7 +154,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       return apiErrors.internalError('Upload provider did not return a valid video identifier');
     }
 
-    const expirationTime = Math.floor(Date.now() / 1000) + 3600;
+    const expirationTime =
+      Math.floor(Date.now() / 1000) +
+      (context.viewerUserId ? BUNNY_UPLOAD_TTL_SECONDS : GUEST_BUNNY_UPLOAD_TTL_SECONDS);
     const hash = crypto.createHash('sha256');
     hash.update(libraryId + apiKey + expirationTime + bunnyVideoId);
     const signature = hash.digest('hex');
@@ -166,7 +171,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
           reservationId,
           declaredSizeBytes: declaredSize.sizeBytes,
         },
-        3600
+        BUNNY_UPLOAD_TTL_SECONDS
       );
     } else {
       const expectedContext = deriveGuestUploadContext(request, shareSession?.token ?? null);
@@ -194,7 +199,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
           reservationId,
           declaredSizeBytes: declaredSize.sizeBytes,
         },
-        3600
+        GUEST_BUNNY_UPLOAD_TTL_SECONDS
       );
     }
 

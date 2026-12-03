@@ -1,7 +1,17 @@
 import crypto from 'crypto';
 
 const BUNNY_UPLOAD_TOKEN_TYPE = 'bunny-upload';
-const DEFAULT_TOKEN_TTL_SECONDS = 60 * 60;
+
+/**
+ * How long a signed-in Bunny upload stays valid from init to save: the TUS
+ * signature Bunny checks on every HEAD and PATCH, the grant that saves the
+ * result, and the quota reservation standing for it. They share one figure
+ * because the upload dies at whichever lapses first. With one hour, a large file
+ * on a slow uplink failed its first retry past the hour with a 400 from Bunny,
+ * or finished and was then refused when it was saved.
+ */
+export const BUNNY_UPLOAD_TTL_SECONDS = 6 * 60 * 60;
+const DEFAULT_TOKEN_TTL_SECONDS = BUNNY_UPLOAD_TTL_SECONDS;
 
 interface BunnyUploadTokenPayload {
   typ: typeof BUNNY_UPLOAD_TOKEN_TYPE;
