@@ -6,6 +6,7 @@ import {
   sanitizeAssetDisplayName,
   withFileExtension,
 } from '@/lib/video-assets';
+import { isBunnyNamedDownloadsEnabled } from '@/lib/feature-flags';
 
 const DEFAULT_MAX_FILES = 250;
 const DEFAULT_MAX_BYTES = 20 * 1024 * 1024 * 1024; // 20 GiB
@@ -27,6 +28,8 @@ export type ProjectDownloadManifestFile = {
   fileName: string;
   url: string;
   sizeBytes: number | null;
+  /** The CDN saves this file under `fileName` itself; the browser can just follow the URL. */
+  browserNamed?: boolean;
 };
 
 export type ProjectDownloadManifest = {
@@ -255,6 +258,7 @@ export function buildProjectDownloadManifest(
   const { includeAllVersions = false, includeAssets = false } = options;
   const files: ProjectDownloadManifestFile[] = [];
   const usedNames = new Set<string>();
+  const bunnyNamesDownloads = isBunnyNamedDownloadsEnabled();
 
   const sortedVideos = [...videos].sort(
     (a, b) => a.position - b.position || a.id.localeCompare(b.id)
@@ -272,8 +276,25 @@ export function buildProjectDownloadManifest(
       const url = versionDownloadUrl(version);
       if (!url) continue;
 
+      const fileName = makeUniqueName(
+        buildVersionFileName(videoIndex, videoTitle, version),
+        usedNames
+      );
+      if (version.providerId === 'bunny' && bunnyNamesDownloads) {
+        // The download route names the file on the CDN. It takes the stem only and
+        // adds the extension of the file Bunny actually holds.
+        const stem = fileName.replace(/\.[A-Za-z0-9]{1,5}$/, '');
+        files.push({
+          fileName,
+          url: `${url}&name=${encodeURIComponent(stem)}`,
+          sizeBytes: bigintToSafeNumber(version.sizeBytes),
+          browserNamed: true,
+        });
+        continue;
+      }
+
       files.push({
-        fileName: makeUniqueName(buildVersionFileName(videoIndex, videoTitle, version), usedNames),
+        fileName,
         url,
         sizeBytes: bigintToSafeNumber(version.sizeBytes),
       });

@@ -3,6 +3,10 @@
 import { downloadNamedFile, navigateDownload } from '@/lib/client/download-file';
 
 const DOWNLOAD_STAGGER_MS = 500;
+// Each CDN-named file is a request to the download route, which allows 60 a
+// minute per client. Spacing them just over a second keeps a large project
+// under that limit instead of failing every file past the sixtieth.
+const BROWSER_NAMED_STAGGER_MS = 1100;
 
 export type ManifestDownloadProgress = {
   /** 1-based index of the file currently downloading. */
@@ -17,6 +21,8 @@ export type ProjectDownloadManifestFile = {
   fileName: string;
   url: string;
   sizeBytes: number | null;
+  /** The CDN saves this file under its name itself, so no buffering is needed. */
+  browserNamed?: boolean;
 };
 
 export type ProjectDownloadManifest = {
@@ -39,6 +45,17 @@ async function triggerBrowserDownload(
   // name is correct at any size with no memory cost (browser shows its own
   // progress, so we don't track bytes here).
   if (file.url.startsWith('/api/upload/video/')) {
+    navigateDownload(file.url, file.fileName);
+    return;
+  }
+
+  // Bunny with named downloads on: the CDN response carries the file name, so
+  // the browser's own download manager takes it, straight to disk and resumable.
+  // The download attribute matters even though the CDN names the file: it makes
+  // the click a download from the start, so it neither fires beforeunload nor
+  // cancels the previous file's request, and an error lands in the download list
+  // instead of replacing the page.
+  if (file.browserNamed) {
     navigateDownload(file.url, file.fileName);
     return;
   }
@@ -66,7 +83,8 @@ export async function runProjectDownloadManifest(
       total,
       fileName: file.fileName,
       receivedBytes: 0,
-      totalBytes: file.sizeBytes,
+      // A file the browser downloads itself reports no progress here.
+      totalBytes: file.browserNamed ? null : file.sizeBytes,
     });
     // Sequential so at most one file is buffered in memory at a time.
     await triggerBrowserDownload(file, (received, fileTotal) =>
@@ -79,7 +97,7 @@ export async function runProjectDownloadManifest(
       })
     );
     if (index < total - 1) {
-      await sleep(DOWNLOAD_STAGGER_MS);
+      await sleep(file.browserNamed ? BROWSER_NAMED_STAGGER_MS : DOWNLOAD_STAGGER_MS);
     }
   }
 }

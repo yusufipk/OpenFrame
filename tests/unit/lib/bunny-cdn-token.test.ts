@@ -3,6 +3,8 @@ import {
   bucketedExpiry,
   canonicalBunnyThumbnailUrl,
   computeBunnyToken,
+  encodeRfc5987,
+  signBunnyNamedDownloadUrl,
   signBunnyVideoDirectory,
   signBunnyVideoFileUrl,
   signBunnyThumbnail,
@@ -76,6 +78,32 @@ describe('with a token key configured', () => {
   });
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it('signs a named download with the name inside the token, valid for six hours', () => {
+    const fn = 'Magi%202%20%C4%B0lk%20Video%20-%201.1%20v3.mov';
+    const expires = NOW_MS / 1000 + 6 * 3600;
+    const token = computeBunnyToken(KEY, `/${GUID}/original`, expires, { fn });
+
+    expect(
+      signBunnyNamedDownloadUrl(GUID, 'original', 'Magi 2 İlk Video - 1.1 v3.mov', {
+        nowMs: NOW_MS,
+      })
+    ).toBe(
+      // Encoded once more in the URL: Bunny decodes the query value once before it
+      // puts it into the Content-Disposition header.
+      `https://vz-test.b-cdn.net/${GUID}/original?token=${token}&fn=${encodeURIComponent(fn)}&expires=${expires}`
+    );
+  });
+
+  it('does not let the name ignore the signature', () => {
+    const url = signBunnyNamedDownloadUrl(GUID, 'original', 'clip.mov', { nowMs: NOW_MS });
+    expect(url).not.toContain('token_ignore_params');
+  });
+
+  it('refuses a file name that is not a fixed Bunny file', () => {
+    expect(signBunnyNamedDownloadUrl(GUID, '../other', 'clip.mov')).toBeNull();
+    expect(signBunnyNamedDownloadUrl('../etc', 'original', 'clip.mov')).toBeNull();
   });
 
   it('signs a directory token in path form that covers only this video', () => {
@@ -223,6 +251,12 @@ describe('without a token key', () => {
     vi.unstubAllEnvs();
   });
 
+  it('names a download without a token', () => {
+    expect(signBunnyNamedDownloadUrl(GUID, 'play_720p.mp4', 'clip v2.mp4')).toBe(
+      `https://vz-test.b-cdn.net/${GUID}/play_720p.mp4?fn=clip%2520v2.mp4`
+    );
+  });
+
   it('returns plain URLs that never expire, as before signing existed', () => {
     expect(signBunnyVideoDirectory(GUID)).toEqual({
       baseUrl: `https://vz-test.b-cdn.net/${GUID}/`,
@@ -235,5 +269,18 @@ describe('without a token key', () => {
     expect(signBunnyThumbnail(`https://vz-test.b-cdn.net/${GUID}/thumbnail.jpg`, GUID)).toBe(
       `https://vz-test.b-cdn.net/${GUID}/thumbnail.jpg`
     );
+  });
+});
+
+describe('encodeRfc5987', () => {
+  it('percent-encodes UTF-8 and spaces', () => {
+    expect(encodeRfc5987('Magi 2 İlk Video - 1.1 v3.mov')).toBe(
+      'Magi%202%20%C4%B0lk%20Video%20-%201.1%20v3.mov'
+    );
+  });
+
+  it('leaves nothing that could end the parameter or start another one', () => {
+    const encoded = encodeRfc5987(`a'b(c)*"; filename="x.exe\r\nX: 1`);
+    expect(encoded).toMatch(/^[A-Za-z0-9!#$&+\-.^_`|~%]+$/);
   });
 });

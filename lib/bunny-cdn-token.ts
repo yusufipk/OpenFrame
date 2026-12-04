@@ -35,6 +35,11 @@ export const BUNNY_PLAYBACK_TOKEN_TTL_SECONDS = 6 * 60 * 60;
 // Long enough for a browser to resume an interrupted download of a large file.
 // Bunny checks a token when a request starts, not while the response streams.
 export const BUNNY_DOWNLOAD_TOKEN_TTL_SECONDS = 60 * 60;
+// A named download is handed to the browser's own download manager, which
+// resumes an interrupted transfer with a new request on the same URL. That
+// request has to find the token still valid, so it outlives a slow multi-GB
+// download plus its retries.
+export const BUNNY_NAMED_DOWNLOAD_TOKEN_TTL_SECONDS = 6 * 60 * 60;
 // Thumbnails get an expiry rounded up to the hour, so a list rendered twice within
 // the same hour produces byte-identical URLs and the browser cache keeps working.
 // Nothing re-fetches a list that stays open, so the lifetime has to outlast a page
@@ -182,6 +187,50 @@ export function signBunnyVideoFileUrl(
   const expires =
     Math.floor(nowMs / 1000) + (options.ttlSeconds ?? BUNNY_DOWNLOAD_TOKEN_TTL_SECONDS);
   return signExactPath(hostname, path, key, expires);
+}
+
+/**
+ * RFC 5987 encoding for `filename*=UTF-8''...`: percent-encoded UTF-8 with
+ * nothing left outside attr-char, so the value can never close a quoted string
+ * or start another header parameter.
+ */
+export function encodeRfc5987(value: string): string {
+  return encodeURIComponent(value).replace(
+    /['()*]/g,
+    (char) => `%${char.charCodeAt(0).toString(16).toUpperCase()}`
+  );
+}
+
+/**
+ * A file URL that makes the browser save the file as `fileName`.
+ *
+ * Needs an edge rule on the pull zone that turns the `fn` parameter into
+ * `Content-Disposition: attachment; filename*=UTF-8''%{Query.fn}`, limited to
+ * query-string tokens without `token_ignore_params` (see .env.example). Bunny URL-decodes a query value once before it substitutes
+ * it, so `fn` carries the RFC 5987 form and the URL encodes it once more.
+ *
+ * Unlike every other token here, this one is signed without
+ * `token_ignore_params`: `fn` is inside the signature, so the name cannot be
+ * changed on a URL the server issued. A changed name gets 403 from Bunny.
+ */
+export function signBunnyNamedDownloadUrl(
+  videoId: string,
+  file: string,
+  fileName: string,
+  options: { nowMs?: number } = {}
+): string | null {
+  const hostname = resolveServerBunnyCdnHostname();
+  if (!hostname || !isBunnyVideoId(videoId) || !/^[A-Za-z0-9._-]+$/.test(file)) return null;
+
+  const path = `/${videoId}/${file}`;
+  const parameters = { fn: encodeRfc5987(fileName) };
+  const key = readTokenKey();
+  if (!key) return `https://${hostname}${path}?${encodeParameters(parameters)}`;
+
+  const nowMs = options.nowMs ?? Date.now();
+  const expires = Math.floor(nowMs / 1000) + BUNNY_NAMED_DOWNLOAD_TOKEN_TTL_SECONDS;
+  const token = computeBunnyToken(key, path, expires, parameters);
+  return `https://${hostname}${path}?token=${token}&${encodeParameters(parameters)}&expires=${expires}`;
 }
 
 /** The unsigned thumbnail URL that gets stored in the database. */

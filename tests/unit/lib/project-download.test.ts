@@ -21,6 +21,8 @@ const MANAGED_ENV = [
   'NEXT_PUBLIC_DIRECT_DOWNLOAD_ALLOWED_HOSTS',
   'OPENFRAME_PROJECT_DOWNLOAD_MAX_FILES',
   'OPENFRAME_PROJECT_DOWNLOAD_MAX_BYTES',
+  'OPENFRAME_ENABLE_BUNNY_NAMED_DOWNLOADS',
+  'BUNNY_CDN_TOKEN_KEY',
 ];
 
 beforeEach(() => {
@@ -1450,5 +1452,48 @@ describe('buildProjectDownloadManifest sizes', () => {
     expect(validateProjectDownloadManifest(manifest)).toBe(
       'This download is too large (over 0 GiB). Try selecting fewer videos.'
     );
+  });
+});
+
+describe('buildProjectDownloadManifest with Bunny named downloads', () => {
+  it('leaves Bunny versions to the buffered download while the flag is off', () => {
+    const [file] = buildProjectDownloadManifest('Project', [video()]).files;
+    expect(file).toEqual({
+      fileName: '01-Intro-v1.mp4',
+      url: '/api/versions/ver-1/download?source=original',
+      sizeBytes: null,
+    });
+  });
+
+  it('passes the stem to the download route and marks the file for the browser', () => {
+    vi.stubEnv('OPENFRAME_ENABLE_BUNNY_NAMED_DOWNLOADS', 'true');
+    vi.stubEnv('BUNNY_CDN_TOKEN_KEY', 'pull-zone-key');
+    const [file] = buildProjectDownloadManifest('Project', [video({ title: 'Magi 2 İlk' })]).files;
+    expect(file).toEqual({
+      fileName: '01-Magi 2 İlk-v1.mp4',
+      url: `/api/versions/ver-1/download?source=original&name=${encodeURIComponent('01-Magi 2 İlk-v1')}`,
+      sizeBytes: null,
+      browserNamed: true,
+    });
+  });
+
+  it('keeps other providers as they were', () => {
+    vi.stubEnv('OPENFRAME_ENABLE_BUNNY_NAMED_DOWNLOADS', 'true');
+    vi.stubEnv('BUNNY_CDN_TOKEN_KEY', 'pull-zone-key');
+    const [file] = buildProjectDownloadManifest('Project', [
+      video({
+        versions: [version({ providerId: 'r2', originalUrl: '/api/upload/video/abc.mp4' })],
+      }),
+    ]).files;
+    expect(file?.browserNamed).toBeUndefined();
+  });
+});
+
+describe('buildProjectDownloadManifest without a CDN token key', () => {
+  it('keeps the buffered download, because an unsigned name could be changed by anyone', () => {
+    vi.stubEnv('OPENFRAME_ENABLE_BUNNY_NAMED_DOWNLOADS', 'true');
+    const [file] = buildProjectDownloadManifest('Project', [video()]).files;
+    expect(file?.browserNamed).toBeUndefined();
+    expect(file?.url).toBe('/api/versions/ver-1/download?source=original');
   });
 });

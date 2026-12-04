@@ -17,8 +17,8 @@ import {
   downloadProgressPercent,
   extensionFromUrl,
   navigateDownload,
-  sanitizeDownloadFileName,
 } from '@/lib/client/download-file';
+import { versionDownloadStem } from '@/lib/download-file-name';
 import {
   createDownloadProgressToast,
   type DownloadProgressToastHandle,
@@ -93,6 +93,7 @@ export function useDownloadActions({ activeVersion, video }: UseDownloadActionsP
       let releaseUnloadGuard: (() => void) | null = null;
       try {
         let downloadUrl: string | null = null;
+        let browserCanNameDownload = false;
 
         if (activeVersion.providerId === 'bunny') {
           const prepareRes = await fetch(
@@ -113,6 +114,10 @@ export function useDownloadActions({ activeVersion, video }: UseDownloadActionsP
             throw new Error(errorMessage);
           }
 
+          const prepareBody = (await prepareRes.json().catch(() => null)) as {
+            data?: { namedDownload?: boolean };
+          } | null;
+          browserCanNameDownload = prepareBody?.data?.namedDownload === true;
           downloadUrl = `/api/versions/${activeVersion.id}/download?source=${preference}`;
         } else if (activeVersion.providerId === 'r2' || activeVersion.providerId === 'r2-image') {
           const allowedPrefix =
@@ -132,17 +137,18 @@ export function useDownloadActions({ activeVersion, video }: UseDownloadActionsP
           throw new Error('Missing download URL');
         }
 
-        // File name: "<video title> <version label>" if the editor set a label
-        // for this version, otherwise "<video title> v<number>".
-        const versionLabel = activeVersion.versionLabel?.trim();
-        const baseName =
-          sanitizeDownloadFileName(
-            versionLabel
-              ? `${video.title} ${versionLabel}`
-              : `${video.title} v${activeVersion.versionNumber}`
-          ) || 'video';
+        const baseName = versionDownloadStem(video.title, activeVersion);
 
-        if (activeVersion.providerId === 'r2' || activeVersion.providerId === 'r2-image') {
+        if (browserCanNameDownload) {
+          // The CDN names the file itself, so the browser's own download manager
+          // takes it: straight to disk, resumable, with no copy held in this tab.
+          // The download attribute keeps an error response in the download list
+          // instead of navigating this page to it; the CDN's name wins over it.
+          navigateDownload(
+            `${downloadUrl}&name=${encodeURIComponent(baseName)}`,
+            `${baseName}.mp4`
+          );
+        } else if (activeVersion.providerId === 'r2' || activeVersion.providerId === 'r2-image') {
           // Same-origin proxy: the download attribute applies and streams
           // without buffering the whole file in memory (any size).
           const ext =

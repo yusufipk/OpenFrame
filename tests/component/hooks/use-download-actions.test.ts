@@ -344,6 +344,37 @@ describe('useDownloadActions from Bunny', () => {
     expect(toastDismiss).not.toHaveBeenCalled();
   });
 
+  it('hands a named Bunny download to the browser without pulling the bytes', async () => {
+    fetchMock.mockImplementation((url: string) =>
+      Promise.resolve(
+        url.includes('prepare=1')
+          ? prepareResponse(true, { data: { namedDownload: true } })
+          : downloadResponse
+      )
+    );
+    const harness = renderDownload({
+      activeVersion: makeVersion({ versionLabel: '1.1 v3' }),
+      video: makeVideo({ title: 'Magi 2 İlk Video' }),
+    });
+
+    await act(async () => {
+      await harness.result.current.startDownload('original');
+    });
+
+    // Only the prepare request: the CDN names the file, the browser saves it.
+    expect(urlsFetched()).toEqual([
+      `/api/versions/${VERSION_ID}/download?source=original&prepare=1`,
+    ]);
+    expect(clicked).toEqual([
+      {
+        href: `/api/versions/${VERSION_ID}/download?source=original&name=${encodeURIComponent('Magi 2 İlk Video 1.1 v3')}`,
+        download: 'Magi 2 İlk Video 1.1 v3.mp4',
+      },
+    ]);
+    expect(toastCustom).not.toHaveBeenCalled();
+    expect(toastError).not.toHaveBeenCalled();
+  });
+
   it('falls back to a plain navigation for a file too large to rename', async () => {
     downloadResponse = fileResponse({ contentLength: OVERSIZED_BYTES });
     const harness = renderDownload();
