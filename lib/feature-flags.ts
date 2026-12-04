@@ -66,6 +66,20 @@ export function isS3VideoUploadsEnabled() {
   return isS3VideoUploadsFeatureEnabled() && hasR2Config();
 }
 
+/**
+ * Bunny downloads go straight to the browser's download manager under their real
+ * name. Off by default: it needs the Content-Disposition edge rule on the pull
+ * zone, and without it every file would save as `original` or `play_720p.mp4`.
+ */
+export function isBunnyNamedDownloadsEnabled() {
+  // The name is only tamper-proof inside a token. Without a token key the URLs
+  // are unsigned and anyone could put their own name on any file of the zone.
+  return (
+    readBooleanEnv('OPENFRAME_ENABLE_BUNNY_NAMED_DOWNLOADS', false) &&
+    Boolean(process.env.BUNNY_CDN_TOKEN_KEY?.trim())
+  );
+}
+
 export function isBunnyUploadsEnabled() {
   if (isS3VideoUploadsEnabled()) {
     return false;

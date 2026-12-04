@@ -1,19 +1,16 @@
 'use client';
 
 import { convertAudioBlobToWav } from '@/lib/audio-to-wav';
+import { sanitizeDownloadFileName, VIDEO_MIME_EXTENSIONS } from '@/lib/download-file-name';
+
+export { sanitizeDownloadFileName } from '@/lib/download-file-name';
 
 // Above this size we don't buffer the file in memory to rename it — the caller
 // falls back to a plain navigation so the browser streams it straight to disk
 // (with the CDN's own filename). 10 GiB.
 export const MAX_NAMED_DOWNLOAD_BYTES = 10 * 1024 * 1024 * 1024;
 
-const MIME_EXTENSION_MAP: Record<string, string> = {
-  'video/mp4': 'mp4',
-  'video/webm': 'webm',
-  'video/quicktime': 'mov',
-  'video/x-matroska': 'mkv',
-  'video/x-msvideo': 'avi',
-};
+const MIME_EXTENSION_MAP = VIDEO_MIME_EXTENSIONS;
 
 export type DownloadProgress = {
   receivedBytes: number;
@@ -33,14 +30,6 @@ export function replaceExtension(fileName: string, ext: string): string {
   const dot = fileName.lastIndexOf('.');
   const stem = dot > 0 ? fileName.slice(0, dot) : fileName;
   return `${stem}.${ext}`;
-}
-
-/** Strips the characters Windows and macOS reject in a file name. */
-export function sanitizeDownloadFileName(value: string): string {
-  return value
-    .replace(/[<>:"/\\|?*\u0000-\u001F]/g, '-')
-    .replace(/\s+/g, ' ')
-    .trim();
 }
 
 export function formatBytes(bytes: number): string {

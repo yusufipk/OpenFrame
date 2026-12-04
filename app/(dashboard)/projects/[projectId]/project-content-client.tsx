@@ -284,9 +284,11 @@ export function ProjectContentClient({
           title: `Downloading ${manifest.totalFiles} files`,
           description: 'Starting…',
         });
-        // The files are pulled one by one through this tab, so closing it drops
-        // everything that hasn't been saved yet. Warn before that happens.
-        releaseUnloadGuard = beginUnloadGuard();
+        // Files pulled through this tab are lost if it closes, so warn before that
+        // happens. Files the CDN names go to the browser's own downloads, which
+        // survive the tab, so a manifest made only of those needs no guard.
+        const allHandedToBrowser = manifest.files.every((file) => file.browserNamed);
+        if (!allHandedToBrowser) releaseUnloadGuard = beginUnloadGuard();
         await runProjectDownloadManifest(manifest, (p) => {
           const percent = downloadProgressPercent({
             receivedBytes: p.receivedBytes,
@@ -298,7 +300,11 @@ export function ProjectContentClient({
             percent,
           });
         });
-        progressToast.success(`Downloaded ${manifest.totalFiles} files`);
+        progressToast.success(
+          allHandedToBrowser
+            ? `Started ${manifest.totalFiles} downloads`
+            : `Downloaded ${manifest.totalFiles} files`
+        );
       } catch {
         // The progress panel never expires on its own, so clear it before the
         // error toast replaces it.

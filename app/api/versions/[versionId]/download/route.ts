@@ -6,7 +6,9 @@ import { rateLimit } from '@/lib/rate-limit';
 import { validateShareLinkAccess } from '@/lib/share-links';
 import { getShareSessionFromRequest } from '@/lib/share-session';
 import { resolveServerBunnyCdnHostname } from '@/lib/bunny-cdn';
-import { signBunnyVideoFileUrl } from '@/lib/bunny-cdn-token';
+import { signBunnyNamedDownloadUrl, signBunnyVideoFileUrl } from '@/lib/bunny-cdn-token';
+import { cdnDownloadFileName, versionDownloadStem } from '@/lib/download-file-name';
+import { isBunnyNamedDownloadsEnabled } from '@/lib/feature-flags';
 import { NextRequest } from 'next/server';
 import { DownloadEgressSource } from '@prisma/client';
 import { logError } from '@/lib/logger';
@@ -360,18 +362,25 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       return apiErrors.notFound('Download file');
     }
 
+    const namedDownload = isBunnyNamedDownloadsEnabled();
     if (isPrepareOnly) {
       const response = successResponse({
         quality: source.quality,
         sourceType: source.sourceType,
+        // Tells the client it can hand the redirect to the browser's download
+        // manager, which saves it under the name below, instead of buffering it.
+        namedDownload,
       });
       return withCacheControl(response, 'private, no-store');
     }
 
     // Fetch Content-Length via HEAD so we can record egress bytes without proxying the body.
     let estimatedBytes = BigInt(0);
+    let contentType: string | null = null;
     try {
       const headRes = await fetchWithTimeout(source.url, { method: 'HEAD', cache: 'no-store' });
+      // An error page's type would name the file .html; only trust a real answer.
+      if (headRes.ok) contentType = headRes.headers.get('content-type');
       const cl = headRes.headers.get('content-length');
       if (cl && /^\d+$/.test(cl.trim())) {
         const parsed = BigInt(cl.trim());
@@ -400,6 +409,20 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       });
     } catch (egressError) {
       logError('Failed to record download egress event:', egressError);
+    }
+
+    if (namedDownload) {
+      // `name` is the stem the caller would like; the extension always comes from
+      // the file itself. A Bunny file URL ends in the file name (`original`,
+      // `play_720p.mp4`), which is all the named URL needs to point at the same file.
+      const file = new URL(source.url).pathname.split('/').pop() ?? '';
+      const fileName = cdnDownloadFileName(
+        searchParams.get('name'),
+        versionDownloadStem(version.video.title, version),
+        contentType
+      );
+      const namedUrl = signBunnyNamedDownloadUrl(version.videoId, file, fileName);
+      if (namedUrl) return Response.redirect(namedUrl, 302);
     }
 
     return Response.redirect(source.url, 302);
