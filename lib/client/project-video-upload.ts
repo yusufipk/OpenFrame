@@ -3,7 +3,7 @@
 import { cleanupPendingR2VideoUpload, uploadVideoToR2 } from '@/lib/client/r2-video-upload';
 import type { DirectUploadProvider } from '@/components/video-page/types';
 import { apiRequestError } from '@/lib/client/api-error';
-import { BUNNY_TUS_OPTIONS } from '@/lib/client/bunny-tus';
+import { BUNNY_TUS_OPTIONS, pinToCreatedUpload } from '@/lib/client/bunny-tus';
 
 export const VIDEO_FILE_EXTENSIONS = ['mp4', 'webm', 'ogg', 'mov', 'm4v', 'mkv'];
 
@@ -243,6 +243,7 @@ export async function uploadProjectVideo(
         },
       });
 
+      pinToCreatedUpload(upload);
       onTusUploadReady?.(upload);
       upload.start();
     });

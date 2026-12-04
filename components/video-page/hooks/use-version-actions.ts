@@ -3,7 +3,7 @@
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import * as tus from 'tus-js-client';
-import { BUNNY_TUS_OPTIONS } from '@/lib/client/bunny-tus';
+import { BUNNY_TUS_OPTIONS, pinToCreatedUpload } from '@/lib/client/bunny-tus';
 import {
   parseVideoUrl,
   getThumbnailUrl,
@@ -158,6 +158,7 @@ export function useVersionActions({
           resolve(true);
         },
       });
+      pinToCreatedUpload(upload);
       upload.start();
     });
 
