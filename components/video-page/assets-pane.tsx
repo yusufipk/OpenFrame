@@ -5,6 +5,7 @@ import { DriveAssetImportIndicator } from '@/components/drive-import/drive-impor
 import { withRetryParam } from '@/lib/client/video-thumbnail';
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as tus from 'tus-js-client';
+import { BUNNY_TUS_OPTIONS, pinToCreatedUpload } from '@/lib/client/bunny-tus';
 import { toast } from 'sonner';
 import { toastApiError } from '@/lib/client/api-error';
 import {
@@ -594,8 +595,7 @@ export const AssetsPane = memo(function AssetsPane({
 
         await new Promise<void>((resolve, reject) => {
           const upload = new tus.Upload(file, {
-            endpoint: 'https://video.bunnycdn.com/tusupload',
-            retryDelays: [0, 3000, 5000, 10000, 20000],
+            ...BUNNY_TUS_OPTIONS,
             headers: {
               AuthorizationSignature: initData.signature,
               AuthorizationExpire: initData.expirationTime.toString(),
@@ -613,6 +613,7 @@ export const AssetsPane = memo(function AssetsPane({
             },
             onSuccess: () => resolve(),
           });
+          pinToCreatedUpload(upload);
           upload.start();
         });
 

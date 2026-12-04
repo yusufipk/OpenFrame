@@ -7,7 +7,11 @@ import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response
 import { rateLimit } from '@/lib/rate-limit';
 import crypto from 'crypto';
 import { cleanupBunnyStreamVideos } from '@/lib/bunny-stream-cleanup';
-import { createBunnyUploadToken, readBunnyUploadGrant } from '@/lib/bunny-upload-token';
+import {
+  BUNNY_UPLOAD_TTL_SECONDS,
+  createBunnyUploadToken,
+  readBunnyUploadGrant,
+} from '@/lib/bunny-upload-token';
 import { isBunnyUploadsEnabled } from '@/lib/feature-flags';
 import { canonicalBunnyThumbnailUrl } from '@/lib/bunny-cdn-token';
 import { logError } from '@/lib/logger';
@@ -22,11 +26,10 @@ import { parseDeclaredUploadSize } from '@/lib/upload-size';
 
 type RouteParams = { params: Promise<{ projectId: string }> };
 
-// Long enough to outlive a slow upload and Bunny's own reporting delay, matching
-// what the R2 video path already reserves for. The reservation is what makes
-// concurrent uploads visible to each other, so it has to stay until the bytes it
-// stands for are counted, not until the upload finishes.
-const BUNNY_RESERVATION_TTL_MS = 2 * 60 * 60 * 1000;
+// The reservation is what makes concurrent uploads visible to each other, so it
+// has to stay until the bytes it stands for are counted when the upload is
+// saved. It lives exactly as long as the signature and grant that let it finish.
+const BUNNY_RESERVATION_TTL_MS = BUNNY_UPLOAD_TTL_SECONDS * 1000;
 
 async function getProjectWithEditAccess(
   projectId: string,
@@ -172,7 +175,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     }
 
     // 2. Generate TUS upload signature
-    const expirationTime = Math.floor(Date.now() / 1000) + 3600; // 1 hour validity
+    const expirationTime = Math.floor(Date.now() / 1000) + BUNNY_UPLOAD_TTL_SECONDS;
 
     // SHA256(library_id + api_key + expiration_time + video_id)
     const hash = crypto.createHash('sha256');
@@ -188,7 +191,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         reservationId,
         declaredSizeBytes: declaredSize.sizeBytes,
       },
-      3600
+      BUNNY_UPLOAD_TTL_SECONDS
     );
 
     // The two URLs a client passes back when it adds the version, handed over
@@ -261,7 +264,7 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
       if (attached) return false;
 
       // Giving the quota back here rather than waiting for the reservation to
-      // lapse: an abandoned upload that keeps holding gigabytes for two hours is
+      // lapse: an abandoned upload that keeps holding gigabytes for six hours is
       // most of a trial's whole allowance, and the account has nothing to show for
       // it. Safe to do on a caller's say-so only because the reservation id rides
       // inside the signed token next to this video id, so releasing it costs the
