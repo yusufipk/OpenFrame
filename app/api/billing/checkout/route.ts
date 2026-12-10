@@ -129,6 +129,16 @@ export async function POST(request: NextRequest) {
       customer: customerId,
       line_items: [{ price: priceId, quantity: 1 }],
       allow_promotion_codes: true,
+      // Company accounts need their legal name and VAT ID on every invoice. Checkout
+      // offers an optional "purchasing as a business" form; whatever is entered there is
+      // saved on the customer, which is where subscription invoices read it from. Stripe
+      // refuses tax ID collection on an existing customer unless the name and address
+      // may be updated from the session. The full billing address is asked of everyone:
+      // left on `auto`, Checkout collects only what the card needs (often just the country)
+      // and a company invoice goes out without the street and postcode it legally needs.
+      tax_id_collection: { enabled: true },
+      billing_address_collection: 'required',
+      customer_update: { name: 'auto', address: 'auto' },
       success_url: `${appOrigin}/settings?billing=success`,
       cancel_url: `${appOrigin}/settings?billing=canceled`,
       metadata: {

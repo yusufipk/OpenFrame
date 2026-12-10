@@ -1456,6 +1456,35 @@ describe('POST /api/billing/checkout', () => {
     );
   });
 
+  it('asks Checkout for an optional tax ID, the full address and leave to update the customer', async () => {
+    const user = await createUser({ stripeCustomerId: 'cus_checkout_tax' });
+    const stripe = fakeStripe(
+      { ...user, stripeSubscriptionId: 'sub_none', stripeCustomerId: 'cus_checkout_tax' },
+      []
+    );
+    stripe.state.subscription.status = 'canceled';
+    signedInAs(user);
+
+    const response = await callRoute(
+      checkoutRoute,
+      apiRequest('/api/billing/checkout', {
+        headers: ORIGIN,
+        body: { plan: 'STUDIO', interval: 'MONTH' },
+      })
+    );
+
+    expect(response.status).toBe(200);
+    // Exact equality inside objectContaining: a `required` flag would fail this, and the
+    // form has to stay optional for people buying on their own.
+    expect(stripe.checkoutCreate).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tax_id_collection: { enabled: true },
+        billing_address_collection: 'required',
+        customer_update: { name: 'auto', address: 'auto' },
+      })
+    );
+  });
+
   it('starts an older client that sends no plan on Solo monthly', async () => {
     const user = await createUser({ stripeCustomerId: 'cus_checkout_default' });
     const stripe = fakeStripe(
