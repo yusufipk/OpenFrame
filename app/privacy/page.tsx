@@ -30,7 +30,7 @@ export default function PrivacyPolicyPage() {
 
       <main className="mx-auto max-w-[900px] px-4 py-12 sm:px-6 lg:px-8">
         <h1 className="text-3xl font-semibold tracking-tight mb-2">Privacy Policy</h1>
-        <p className="text-sm text-muted-foreground mb-10">Last updated: September 30, 2026</p>
+        <p className="text-sm text-muted-foreground mb-10">Last updated: December 10, 2026</p>
 
         <div className="prose prose-sm prose-invert max-w-none space-y-8 text-sm leading-relaxed text-foreground/80">
           <section>
@@ -66,8 +66,10 @@ export default function PrivacyPolicyPage() {
                 display name.
               </li>
               <li>
-                <strong className="text-foreground">Billing information:</strong> Payment details
-                processed securely through Stripe. We do not store full card numbers on our servers.
+                <strong className="text-foreground">Billing information:</strong> Payment details,
+                your billing address and, if you buy as a business, its name and VAT or tax ID,
+                processed securely through Stripe and printed on your invoices. We do not store full
+                card numbers on our servers.
               </li>
               <li>
                 <strong className="text-foreground">User Content:</strong> Videos, comments,
