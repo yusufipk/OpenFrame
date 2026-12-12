@@ -233,12 +233,13 @@ export function parseSubtitleCues(input: string): SubtitleCue[] {
 
     if (timing.end <= timing.start) continue;
     // The cap can land inside an escape the sanitiser wrote, so a dangling `&lt` tail is
-    // trimmed rather than left for the parser to render as text.
-    const text = textLines
-      .join('\n')
-      .slice(0, MAX_CUE_TEXT_LENGTH)
-      .replace(/&[a-z]{0,5}$/i, '')
-      .trim();
+    // trimmed rather than left for the parser to render as text. An uncapped cue is left
+    // alone: there the same tail is the author's own, as in `Q&A`.
+    let text = textLines.join('\n');
+    if (text.length > MAX_CUE_TEXT_LENGTH) {
+      text = text.slice(0, MAX_CUE_TEXT_LENGTH).replace(/&[a-z]{0,5}$/i, '');
+    }
+    text = text.trim();
     if (!text) continue;
 
     cues.push({ start: timing.start, end: timing.end, text });
