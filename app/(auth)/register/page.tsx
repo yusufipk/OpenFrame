@@ -4,6 +4,7 @@ import { isInviteCodeRequired, isStripeFeatureEnabled } from '@/lib/feature-flag
 import { getInvitationPreviewByToken } from '@/lib/invitations';
 import { isInvitationPreviewAllowed } from '@/lib/invitation-preview-limit';
 import RegisterPageClient from './register-page-client';
+import { isMockOAuthEnabled } from '@/lib/oauth-config';
 
 interface RegisterPageProps {
   searchParams: Promise<{ invitationToken?: string }>;
@@ -17,8 +18,10 @@ export default async function RegisterPage({ searchParams }: RegisterPageProps) 
   const visitor = await readPageVisitor();
   after(() => recordVisitorEvent('SIGNUP_STARTED', visitor));
 
-  const googleEnabled = Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
-  const githubEnabled = Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
+  const googleEnabled =
+    isMockOAuthEnabled || Boolean(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET);
+  const githubEnabled =
+    isMockOAuthEnabled || Boolean(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET);
 
   const token = (await searchParams)?.invitationToken?.trim();
 

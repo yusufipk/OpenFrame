@@ -2,6 +2,7 @@ import NextAuth from 'next-auth';
 import Credentials from 'next-auth/providers/credentials';
 import Google from 'next-auth/providers/google';
 import GitHub from 'next-auth/providers/github';
+import { MockGoogle, MockGitHub } from '@mockatoo/connect-authjs';
 import { PrismaAdapter } from '@auth/prisma-adapter';
 import bcrypt from 'bcryptjs';
 import { db } from '@/lib/db';
@@ -61,28 +62,32 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         };
       },
     }),
-    ...(process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
-      ? [
-          Google({
-            clientId: process.env.GOOGLE_CLIENT_ID,
-            clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-          }),
-        ]
-      : []),
-    ...(process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET
-      ? [
-          {
-            ...GitHub({
-              clientId: process.env.GITHUB_CLIENT_ID,
-              clientSecret: process.env.GITHUB_CLIENT_SECRET,
+    ...(process.env.NODE_ENV === 'production' && !process.env.CI
+      ? process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET
+        ? [
+            Google({
+              clientId: process.env.GOOGLE_CLIENT_ID,
+              clientSecret: process.env.GOOGLE_CLIENT_SECRET,
             }),
-            // GitHub sends iss=https://github.com/login/oauth in callbacks (RFC 9207).
-            // Auth.js v5 beta defaults to "https://authjs.dev" for OAuth providers, causing
-            // a mismatch. Setting the correct issuer here fixes the CallbackRouteError.
-            issuer: 'https://github.com/login/oauth',
-          },
-        ]
-      : []),
+          ]
+        : []
+      : [MockGoogle({ allowDangerousEmailAccountLinking: true })]),
+    ...(process.env.NODE_ENV === 'production' && !process.env.CI
+      ? process.env.GITHUB_CLIENT_ID && process.env.GITHUB_CLIENT_SECRET
+        ? [
+            {
+              ...GitHub({
+                clientId: process.env.GITHUB_CLIENT_ID,
+                clientSecret: process.env.GITHUB_CLIENT_SECRET,
+              }),
+              // GitHub sends iss=https://github.com/login/oauth in callbacks (RFC 9207).
+              // Auth.js v5 beta defaults to "https://authjs.dev" for OAuth providers, causing
+              // a mismatch. Setting the correct issuer here fixes the CallbackRouteError.
+              issuer: 'https://github.com/login/oauth',
+            },
+          ]
+        : []
+      : [MockGitHub({ allowDangerousEmailAccountLinking: true })]),
   ],
   session: {
     strategy: 'jwt',
@@ -120,6 +125,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           select: { id: true },
         });
         if (existingAccount) return true;
+      }
+
+      // Existing users may sign in even when new registrations require an invite.
+      if (profile?.email) {
+        const existingUser = await db.user.findUnique({
+          where: { email: profile.email.toLowerCase() },
+          select: { id: true },
+        });
+        if (existingUser) return true;
       }
 
       // New OAuth user: block when invite-only mode is active

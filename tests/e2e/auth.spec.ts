@@ -90,6 +90,43 @@ test('signing in with the wrong password is refused', async ({ page, seed }) => 
   await expect(page).toHaveURL(/\/login$/);
 });
 
+const mockatooEmail = process.env.MOCKATOO_TEST_EMAIL;
+const mockatooPassword = process.env.MOCKATOO_TEST_PASSWORD;
+
+test('clicking GitHub sign-in reaches Mockatoo', async ({ page }) => {
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'Continue with GitHub' }).click();
+
+  await expect(page.locator('#email')).toBeVisible();
+  await expect(page).toHaveURL(/mockatoo/);
+});
+
+test('signing in with GitHub completes the OAuth flow', async ({ page }) => {
+  test.skip(!mockatooEmail || !mockatooPassword, 'Mockatoo credentials are not configured');
+
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'Continue with GitHub' }).click();
+  await page.locator('#email').fill(mockatooEmail!);
+  await page.locator('#password').fill(mockatooPassword!);
+  await page.getByRole('button', { name: 'Log in with password' }).click();
+  await page.getByRole('button', { name: 'Authorize' }).click();
+
+  await expect(page).toHaveURL(/\/onboarding$/);
+});
+
+test('signing in with Google completes the OAuth flow', async ({ page }) => {
+  test.skip(!mockatooEmail || !mockatooPassword, 'Mockatoo credentials are not configured');
+
+  await page.goto('/login');
+  await page.getByRole('button', { name: 'Continue with Google' }).click();
+  await page.locator('#email').fill(mockatooEmail!);
+  await page.locator('#password').fill(mockatooPassword!);
+  await page.getByRole('button', { name: 'Log in with password' }).click();
+  await page.getByRole('button', { name: 'Authorize' }).click();
+
+  await expect(page).toHaveURL(/\/onboarding$/);
+});
+
 test('signing in through the form reaches the dashboard, and signing out returns to login', async ({
   page,
   seed,

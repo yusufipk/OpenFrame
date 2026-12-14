@@ -167,6 +167,8 @@ jobs:
       # `UntrustedHost` in a production build unless the host is trusted, which
       # is why .env.docker.example sets the same variable for real deployments.
       AUTH_TRUST_HOST: 'true'
+      MOCKATOO_TEST_EMAIL: ${{ secrets.MOCKATOO_TEST_EMAIL }}
+      MOCKATOO_TEST_PASSWORD: ${{ secrets.MOCKATOO_TEST_PASSWORD }}
       # Stripe ON, with dummy credentials, and deliberately not 'false'.
       # hasBillingAccess() short-circuits to `true` when the flag is off and
       # buildBillingAccessWhereInput() returns `{}`, which disarms the whole
@@ -252,6 +254,11 @@ jobs:
             echo "Missing shared libraries, installing system deps:"
             echo "$missing"
             bunx playwright install-deps chromium
+          fi
+      - name: Report Mockatoo credential status
+        run: |
+          if [ -z "$MOCKATOO_TEST_EMAIL" ] || [ -z "$MOCKATOO_TEST_PASSWORD" ]; then
+            echo "::notice::MOCKATOO_TEST_EMAIL and MOCKATOO_TEST_PASSWORD are not configured; full Mockatoo sign-in tests will skip."
           fi
       # No `bun run test:db:bootstrap` step: tests/e2e/global-setup.ts calls the
       # same setup function before the web server starts, and also clears the

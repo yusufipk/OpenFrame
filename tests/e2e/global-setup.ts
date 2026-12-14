@@ -8,6 +8,7 @@
 import '../helpers/env';
 
 import { Pool } from 'pg';
+import { db } from '@/lib/db';
 import { setup as bootstrapSchema } from '../setup/db-global';
 
 /**
@@ -25,11 +26,29 @@ async function clearRateLimits(pool: Pool): Promise<void> {
   await pool.query('DELETE FROM rate_limits');
 }
 
+async function seedMockatooUser(): Promise<void> {
+  const email = process.env.MOCKATOO_TEST_EMAIL;
+  if (!email) return;
+
+  await db.user.upsert({
+    where: { email },
+    update: { onboardingCompletedAt: null },
+    create: {
+      email,
+      name: 'Mockatoo E2E User',
+      emailVerified: new Date(),
+      onboardingCompletedAt: null,
+      trialEndsAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    },
+  });
+}
+
 export default async function globalSetup(): Promise<void> {
   // Same bootstrap the api suite's globalSetup uses, so there is exactly one
   // description of how a test database is built. It is idempotent: on a database
   // that already has the schema it is a no-op `prisma db push`.
   await bootstrapSchema();
+  await seedMockatooUser();
 
   const pool = new Pool({
     connectionString: process.env.DATABASE_URL,
