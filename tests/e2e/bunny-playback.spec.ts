@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect, storageStateFor } from './fixtures';
+import { createVersion } from '../factories';
 import { REPO_ROOT } from '../helpers/env';
 
 const CDN_ORIGIN = 'https://bunny-e2e.b-cdn.net';
@@ -66,8 +67,7 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
     const url = new URL(route.request().url());
     const prefix = `/${providerVideoId}/`;
     if (!url.pathname.startsWith(prefix)) {
-      await route.fulfill({ status: 404, body: '' });
-      return;
+      return route.fallback();
     }
     const rest = url.pathname.slice(prefix.length);
     const method = route.request().method();
@@ -96,6 +96,33 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
           status: 200,
           headers: { ...headers, 'content-length': String(size) },
           contentType,
+        });
+        return;
+      }
+      const range = route
+        .request()
+        .headers()
+        .range?.match(/^bytes=(\d+)-(\d*)$/);
+      if (original === 'huge' && range) {
+        const start = Number(range[1]);
+        const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+        if (start > end) {
+          await route.fulfill({
+            status: 416,
+            headers: { ...headers, 'content-range': 'bytes */' + body.length },
+            body: '',
+          });
+          return;
+        }
+        await route.fulfill({
+          status: 206,
+          headers: {
+            ...headers,
+            'accept-ranges': 'bytes',
+            'content-range': 'bytes ' + start + '-' + end + '/' + body.length,
+          },
+          contentType,
+          body: body.subarray(start, end + 1),
         });
         return;
       }
@@ -135,6 +162,197 @@ async function openVideo(page: Page, projectId: string, videoId: string) {
 const qualityButton = (page: Page) => page.getByRole('button', { name: /^Quality / });
 
 test.setTimeout(90_000);
+
+test('a remembered Original never downloads a huge cut without a fresh choice', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  await page.addInitScript(() =>
+    window.localStorage.setItem('openframe:playback-quality', '{"mode":"original"}')
+  );
+  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  await openVideo(page, seeded.project.id, seeded.videoId);
+  await expect.poll(() => firstSegmentRendition(requests)).toBe('1080p');
+  expect(requests).not.toContain('original');
+  await qualityButton(page).click();
+  await page.getByRole('menuitem', { name: 'Original', exact: true }).click();
+  await expect.poll(() => requests.includes('original')).toBe(true);
+});
+
+test('compare retries both missing playlists without loading either original', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+  const second = seeded.providerVideoId + '-2';
+  await createVersion({
+    videoParentId: seeded.videoId,
+    versionNumber: 2,
+    providerId: 'bunny',
+    providerVideoId: second,
+    originalUrl: 'https://iframe.mediadelivery.net/embed/1/' + second,
+    isActive: false,
+  });
+  const firstRequests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  const secondRequests = await serveBunnyCdn(page, second, 'huge');
+  const initial: string[] = [];
+  await page.route('**/playlist.m3u8*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('retry')) return route.fallback();
+    initial.push(url.pathname);
+    const empty = url.pathname.startsWith('/' + second + '/');
+    await route.fulfill({
+      status: empty ? 200 : 404,
+      headers: { 'access-control-allow-origin': '*' },
+      body: empty ? '#EXTM3U' : '',
+    });
+  });
+  await page.goto('/projects/' + seeded.project.id + '/videos/' + seeded.videoId + '/compare');
+  for (const requests of [firstRequests, secondRequests]) {
+    await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).not.toBeNull();
+    expect(requests).not.toContain('original');
+  }
+  expect(initial.sort()).toEqual(
+    [seeded.providerVideoId, second].map((id) => '/' + id + '/playlist.m3u8').sort()
+  );
+});
+
+for (const [status, remembered] of [
+  [200, false],
+  [404, false],
+  [404, true],
+] as const) {
+  test(
+    (remembered ? 'Remembered 1080p' : 'Auto') +
+      ' plays a ready lower rendition when the top playlist returns ' +
+      status,
+    async ({ page, seed, seededUser }) => {
+      const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+      const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+      if (remembered) {
+        await page.addInitScript(() =>
+          window.localStorage.setItem(
+            'openframe:playback-quality',
+            '{"mode":"height","height":1080}'
+          )
+        );
+      }
+      let misses = 0;
+      await page.route('**/1080p/video.m3u8*', async (route) => {
+        misses++;
+        await route.fulfill({
+          status,
+          headers: { 'access-control-allow-origin': '*' },
+          body:
+            status === 200
+              ? ['#EXTM3U', '#EXT-X-TARGETDURATION:2', '#EXT-X-ENDLIST'].join('\n')
+              : ' ',
+        });
+      });
+      await openVideo(page, seeded.project.id, seeded.videoId);
+      await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).not.toBeNull();
+      expect(misses).toBeGreaterThan(0);
+      expect(requests).not.toContain('original');
+      await expect
+        .poll(() => page.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth))
+        .toBeGreaterThan(0);
+      await expect(qualityButton(page)).toHaveText('Quality Auto');
+      if (remembered) {
+        expect(await page.evaluate(() => localStorage.getItem('openframe:playback-quality'))).toBe(
+          '{"mode":"height","height":1080}'
+        );
+      }
+    }
+  );
+}
+
+test('a reviewer watches the 720p copy until the stream replaces it', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  const copyUrl = CDN_ORIGIN + '/' + seeded.providerVideoId + '/review.mp4';
+  let copies = 0,
+    misses = 0;
+  await page.route('**/versions/' + seeded.versionId + '/playback', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.data.previewUrl = copyUrl;
+    await route.fulfill({ response, json: payload });
+  });
+  await page.route(copyUrl, async (route) => {
+    copies++;
+    await route.fulfill({ contentType: 'video/mp4', body: SHORT_ORIGINAL });
+  });
+  await page.route('**/playlist.m3u8*', async (route) => {
+    if (copies) return route.fallback();
+    misses++;
+    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
+  });
+  await openVideo(page, seeded.project.id, seeded.videoId);
+  await expect.poll(() => videoSource(page)).toBe(copyUrl);
+  await expect(qualityButton(page)).toHaveText('Quality 720p preview');
+  expect(misses).toBeGreaterThan(0);
+  expect(copies).toBeGreaterThan(0);
+  await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
+  await expect(qualityButton(page)).toHaveText('Quality Auto');
+  expect(requests).not.toContain('original');
+});
+
+test('a missing playlist opens a huge original and switches at the same playhead', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  const seeded = await seed.bunnyVersion(seededUser, { duration: null });
+  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  let misses = 0;
+  let ready = false;
+  let originalStarts = 0;
+  page.on('request', (request) => {
+    if (
+      request.method() !== 'GET' ||
+      new URL(request.url()).pathname !== '/' + seeded.providerVideoId + '/original'
+    )
+      return;
+    const range = request.headers().range;
+    if (!range || range.startsWith('bytes=0-')) originalStarts++;
+  });
+  await page.route('**/playlist.m3u8*', async (route) => {
+    if (ready) return route.fallback();
+    misses++;
+    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
+  });
+  await openVideo(page, seeded.project.id, seeded.videoId);
+  await expect.poll(() => videoSource(page), { timeout: 10000 }).toContain('/original');
+  expect(misses).toBeGreaterThan(0);
+  expect(requests).toContain('HEAD original');
+  await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
+  const video = page.locator('video');
+  await expect
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).readyState))
+    .toBeGreaterThan(0);
+  await video.evaluate((el) => {
+    (el as HTMLVideoElement).currentTime = 1.2;
+  });
+  await expect
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
+    .toBeCloseTo(1.2, 1);
+  const beforeHandoff = requests.length;
+  ready = true;
+  await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
+  await expect
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
+    .toBeCloseTo(1.2, 1);
+  await expect(qualityButton(page)).toHaveText('Quality Auto');
+  expect(requests.slice(beforeHandoff)).not.toContain('original');
+  expect(originalStarts).toBe(1);
+});
 
 for (const source of ['original', 'hls'] as const) {
   test(`Bunny ${source} playback loops without dimming the shot`, async ({
@@ -351,9 +569,19 @@ test('a member who may not download gets the renditions, even with Original reme
     });
     const requests = await serveBunnyCdn(memberPage, seeded.providerVideoId, 'short');
 
+    let empty = 0;
+    await memberPage.route('**/playlist.m3u8*', async (route) => {
+      if (new URL(route.request().url()).searchParams.has('retry')) return route.fallback();
+      empty++;
+      await route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+        body: '#EXTM3U',
+      });
+    });
     await openVideo(memberPage, seeded.project.id, seeded.videoId);
-
-    await expect.poll(() => firstSegmentRendition(requests)).toBe('1080p');
+    await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).toBe('1080p');
+    expect(empty).toBeGreaterThan(0);
     expect(requests).not.toContain('original');
     await expect(qualityButton(memberPage)).toHaveText('Quality Auto');
   } finally {

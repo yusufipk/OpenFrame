@@ -11,6 +11,12 @@ import {
   type RefObject,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
+import {
+  attachBunnyHls,
+  isPendingBunnyStream,
+} from '@/components/video-page/hooks/bunny-stream-status';
+import { forgetLocalReview, localReviewFile, takeUploadTime } from '@/lib/client/local-review';
+import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
 import type {
@@ -55,8 +61,8 @@ import {
  */
 const SHORT_CLIP_ORIGINAL_MAX_SECONDS = 20;
 /**
- * Auto also leaves an original alone when it is bigger than this, whatever its length:
- * Safari decodes ProRes, so a 15 second 4K ProRes source would otherwise download whole.
+ * Prefer the stream over a large original when both are available. While Bunny
+ * is processing, the original can still serve as a temporary preview.
  */
 const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 
@@ -90,7 +96,7 @@ interface UseVideoPlayerParams {
   /** Local looping is suspended in Live Review because it is not a shared playback action. */
   loopDisabled?: boolean;
   /**
-   * Whether Auto may open short clips on the uploaded original. Off where the viewer may
+   * Whether Auto may open the uploaded original. Off where the viewer may
    * not download the project's media: the original as the <video> source is one
    * "Save video as" away from a download.
    */
@@ -99,7 +105,10 @@ interface UseVideoPlayerParams {
    * Where a Bunny version's signed URLs come from. `embedUrl` is the first grant;
    * reloads read the latest one so an expired token can be replaced mid-session.
    */
-  bunnySource?: Pick<BunnyPlaybackSource, 'getLatestBaseUrl' | 'refresh'>;
+  bunnySource?: Pick<
+    BunnyPlaybackSource,
+    'getLatestBaseUrl' | 'refresh' | 'getPreviewUrl' | 'mayHaveCopy'
+  >;
 }
 
 export function useVideoPlayer({
@@ -223,13 +232,16 @@ export function useVideoPlayer({
   // back to the renditions.
   // A remembered Original only opens the original where the viewer may download the
   // project's media; elsewhere it acts as Auto until Original is picked on this page.
-  const [originalPickedHere, setOriginalPickedHere] = useState(false);
+  const [originalPickedFor, setOriginalPickedFor] = useState<string | null>(null);
+  const originalPickedHere = originalPickedFor !== null && originalPickedFor === activeVersionId;
   // Bumped to load the original again after it failed for a reason other than decoding.
   const [originalRetryNonce, setOriginalRetryNonce] = useState(0);
   const effectiveSourcePreference: 'auto' | 'original' =
     bunnySourcePreference === 'original' && !autoOriginalAllowed && !originalPickedHere
       ? 'auto'
       : bunnySourcePreference;
+  const [isReviewCopy, setIsReviewCopy] = useState(false);
+  const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [activeBunnySource, setActiveBunnySource] = useState<'hls' | 'original'>('hls');
   const [autoPlaysOriginal, setAutoPlaysOriginal] = useState(false);
   const bunnySwitchToHlsRef = useRef<(() => void) | null>(null);
@@ -239,7 +251,6 @@ export function useVideoPlayer({
   const [isBunnyPortraitSource, setIsBunnyPortraitSource] = useState(false);
   const [bunnyPortraitFrameWidth, setBunnyPortraitFrameWidth] = useState<number>(0);
   const { cursorIdle, handleVideoMouseMove, handleVideoMouseLeave } = useCursorIdle(isPlaying);
-  const bunnyRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bunnyFrameCallbackIdRef = useRef<number | null>(null);
   const bunnyFrameSampleRef = useRef<{ mediaTime: number; presentedFrames: number } | null>(null);
   const [isFullscreenMode, setIsFullscreenMode] = useState(false);
@@ -398,6 +409,9 @@ export function useVideoPlayer({
     const currentVersionKey = `${activeProviderId ?? 'none'}:${activeVersionId ?? 'none'}`;
     const versionChanged = previousVersionKeyRef.current !== currentVersionKey;
     previousVersionKeyRef.current = currentVersionKey;
+    if (versionChanged) bunnySourceSwitchResumeRef.current = null;
+    setIsLocalPreview(false);
+    setIsReviewCopy(false);
 
     setIsReady(false);
     setBunnyPlaybackState('none');
@@ -432,10 +446,6 @@ export function useVideoPlayer({
         /* ignore */
       }
       hlsRef.current = null;
-    }
-    if (bunnyRetryTimerRef.current) {
-      clearTimeout(bunnyRetryTimerRef.current);
-      bunnyRetryTimerRef.current = null;
     }
     stopBunnyFrameTracking();
     // A Bunny version has no URL until its signed grant arrives; this effect runs
@@ -517,31 +527,14 @@ export function useVideoPlayer({
           autoOriginalAllowed &&
           preferredHeightRef.current === null &&
           !skipAutoOriginalRef.current &&
+          !bunnySourceRef.current?.getPreviewUrl?.() &&
           !!bunnyOriginalUrl &&
           (activeVersionDurationRef.current === null ||
             activeVersionDurationRef.current <= SHORT_CLIP_ORIGINAL_MAX_SECONDS);
-        let sourceMode: 'hls' | 'original' =
+        let sourceMode: 'hls' | 'original' | 'preview' =
           effectiveSourcePreference === 'original' || autoTriesOriginal ? 'original' : 'hls';
-        // True while the original is playing because it was chosen (by the viewer or by
-        // Auto for a short clip), as opposed to Early-Play standing in for a cut that is
-        // still encoding. A chosen original that fails falls back to the renditions; the
-        // stand-in keeps retrying, because the renditions are not there yet.
-        let originalIsChosen = sourceMode === 'original';
+        let stopPreview: (() => void) | undefined;
         let isAutoOriginal = autoTriesOriginal;
-        const clearRetryTimer = () => {
-          if (bunnyRetryTimerRef.current) {
-            clearTimeout(bunnyRetryTimerRef.current);
-            bunnyRetryTimerRef.current = null;
-          }
-        };
-        const scheduleRetry = (retryFn: () => void) => {
-          clearRetryTimer();
-          bunnyRetryTimerRef.current = setTimeout(() => {
-            if (!destroyed) {
-              retryFn();
-            }
-          }, 3000);
-        };
         const getRetryUrl = (baseUrl: string) => {
           retryAttempt += 1;
           const separator = baseUrl.includes('?') ? '&' : '?';
@@ -600,29 +593,99 @@ export function useVideoPlayer({
           });
           return true;
         };
-        const activateOriginalFallback = (): boolean => {
-          if (!bunnyOriginalUrl) return false;
-          sourceMode = 'original';
-          originalIsChosen = false;
-          isAutoOriginal = false;
-          setActiveBunnySource('original');
-          setAutoPlaysOriginal(false);
-          usingHlsJs = false;
-          clearRetryTimer();
-          if (hlsRef.current) {
-            try {
-              hlsRef.current.destroy();
-            } catch {
-              /* ignore */
-            }
-            hlsRef.current = null;
+        let originalFailed = false;
+        let copyFailed = false;
+        let previewSource: 'local' | 'original' | 'copy' | null = null;
+        const stopPreviewPlayback = () => {
+          if (
+            videoEl.readyState >= HTMLMediaElement.HAVE_METADATA &&
+            videoEl.videoWidth &&
+            videoEl.videoHeight
+          ) {
+            bunnySourceSwitchResumeRef.current = {
+              time: videoEl.currentTime || 0,
+              wasPlaying: !videoEl.paused,
+            };
           }
+          setIsPlaying(false);
+          stopBunnyFrameTracking();
+        };
+        const waitForStream = (keepOriginal = false) => {
+          if (destroyed || sourceMode === 'preview' || !activeVersionId) return;
+          sourceMode = 'preview';
+          usingHlsJs = false;
+          const previousHls = hlsInstance;
+          hlsRef.current = null;
           hlsInstance = null;
-          setSelectedQualityLevel(-2);
+          try {
+            previousHls?.destroy();
+          } catch {
+            // A broken media attachment must not prevent a new preview.
+          }
+          if (!keepOriginal) {
+            setIsPlaying(false);
+            stopBunnyFrameTracking();
+            videoEl.removeAttribute('src');
+            videoEl.load();
+          }
+          setActiveBunnySource('hls');
+          setQualityOptions([]);
+          setSelectedQualityLevel(-1);
+          setAutoPlaysOriginal(false);
           setBunnyPlaybackState('processing');
           setIsReady(false);
-          retryOriginalLoad();
-          return true;
+          stopPreview = startReviewPreview({
+            video: videoEl,
+            versionId: activeVersionId,
+            retrying: retryAttempt > 0,
+            keepOriginal,
+            playlist: () => getRetryUrl(currentPlaylistUrl()),
+            refresh: () => void bunnySourceRef.current?.refresh(),
+            onBeforeSwitch: () => {
+              stopPreviewPlayback();
+              setIsReady(false);
+            },
+            refreshCopy: async () => {
+              if (copyFailed) return;
+              const grant = bunnySourceRef.current;
+              if (!grant?.mayHaveCopy?.()) return;
+              await grant.refresh();
+              return grant.getPreviewUrl?.();
+            },
+            previewUrl: copyFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
+            originalUrl:
+              autoOriginalAllowed && !originalFailed && bunnyOriginalUrl
+                ? currentOriginalUrl()
+                : undefined,
+            onSource: (source) => {
+              setIsReviewCopy(source === 'copy');
+              setIsLocalPreview(source === 'local');
+              setAutoPlaysOriginal(source === 'original');
+              if (!source) {
+                // A remote copy of an undecodable upload contains the same bytes.
+                stopPreviewPlayback();
+                if (previewSource === 'copy') copyFailed = true;
+                else originalFailed = true;
+                setIsReady(false);
+              }
+              previewSource = source;
+            },
+            onReady: () => {
+              if (destroyed) return;
+              stopPreviewPlayback();
+              stopPreview?.();
+              stopPreview = undefined;
+              setIsLocalPreview(false);
+              setIsReviewCopy(false);
+              setAutoPlaysOriginal(false);
+              setVideoDuration(0);
+              cachedDuration = 0;
+              setIsReady(false);
+              videoEl.removeAttribute('src');
+              videoEl.load();
+              startHlsPlayback();
+            },
+          });
         };
 
         const syncDuration = () => {
@@ -674,9 +737,15 @@ export function useVideoPlayer({
         };
 
         const onLoadedMetadata = () => {
-          if (destroyed) return;
-          clearRetryTimer();
-          if (sourceMode === 'original' && originalIsChosen) {
+          if (
+            destroyed ||
+            (sourceMode === 'preview' && (!videoEl.videoWidth || !videoEl.videoHeight))
+          )
+            return;
+          // A master playlist can precede its first playable segment. Keep the
+          // file available for recovery until the stream has actually opened.
+          if (sourceMode === 'hls' && activeVersionId) forgetLocalReview(activeVersionId);
+          if (sourceMode === 'original') {
             // A container the browser opens but whose video track it cannot decode (a
             // ProRes .mov in Chrome, say) reports no picture size and plays sound only.
             const cannotShowPicture = videoEl.videoWidth === 0 || videoEl.videoHeight === 0;
@@ -684,19 +753,20 @@ export function useVideoPlayer({
               isAutoOriginal &&
               Number.isFinite(videoEl.duration) &&
               videoEl.duration > SHORT_CLIP_ORIGINAL_MAX_SECONDS;
-            if (cannotShowPicture || tooLongForAuto) {
-              leaveOriginalForHls(cannotShowPicture ? 'decode' : 'switch');
+            if (cannotShowPicture) {
+              leaveOriginalForHls('decode');
               return;
             }
+            // Metadata may reveal a long clip. Keep the working source attached
+            // until a rendition can replace it without a second original load.
+            if (tooLongForAuto) waitForStream(true);
           }
           if (sourceMode === 'original') {
             setSelectedQualityLevel(isAutoOriginal ? -1 : -2);
             setAutoPlaysOriginal(isAutoOriginal);
-            if (originalIsChosen) loadRenditionOptions();
+            loadRenditionOptions();
           }
-          setBunnyPlaybackState(
-            sourceMode === 'original' && !originalIsChosen ? 'processing' : 'none'
-          );
+          setBunnyPlaybackState(sourceMode === 'preview' ? 'processing' : 'none');
           if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
             setIsBunnyPortraitSource(videoEl.videoHeight > videoEl.videoWidth);
           }
@@ -730,7 +800,7 @@ export function useVideoPlayer({
 
         const onPlay = () => {
           setIsPlaying(true);
-          if (sourceMode !== 'original') {
+          if (sourceMode === 'hls') {
             setBunnyPlaybackState('none');
           }
           syncDuration();
@@ -764,8 +834,8 @@ export function useVideoPlayer({
         };
         const onVideoError = () => {
           if (destroyed) return;
-          if (usingHlsJs) return;
-          if (sourceMode === 'original' && originalIsChosen) {
+          if (usingHlsJs || sourceMode === 'preview') return;
+          if (sourceMode === 'original') {
             const code = videoEl.error?.code;
             if (code === MediaError.MEDIA_ERR_DECODE) {
               leaveOriginalForHls('decode');
@@ -785,7 +855,7 @@ export function useVideoPlayer({
               .then((response) => response.ok)
               .catch(() => false)
               .then((reachable) => {
-                if (destroyed || sourceMode !== 'original' || !originalIsChosen) return;
+                if (destroyed || sourceMode !== 'original') return;
                 if (reachable) {
                   leaveOriginalForHls('decode');
                   return;
@@ -802,16 +872,7 @@ export function useVideoPlayer({
             setBunnyPlaybackState('error');
             return;
           }
-          if (sourceMode === 'hls') {
-            if (activateOriginalFallback()) return;
-            setIsReady(false);
-            setBunnyPlaybackState('processing');
-            scheduleRetry(retryNativeLoad);
-            return;
-          }
-          setIsReady(false);
-          setBunnyPlaybackState('processing');
-          scheduleRetry(retryOriginalLoad);
+          waitForStream();
         };
 
         videoEl.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -880,17 +941,12 @@ export function useVideoPlayer({
             const hls = new Hls({ autoStartLoad: false });
             hlsInstance = hls;
             hlsRef.current = hls;
-            hls.attachMedia(videoEl);
-
-            hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-              if (!destroyed) {
-                hls.loadSource(currentPlaylistUrl());
-              }
-            });
+            attachBunnyHls(hls, videoEl, () =>
+              retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl()
+            );
 
             hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-              if (destroyed) return;
-              clearRetryTimer();
+              if (destroyed || hlsInstance !== hls) return;
               setBunnyPlaybackState('none');
               configureHlsLevels(data.levels);
               setIsReady(true);
@@ -898,41 +954,17 @@ export function useVideoPlayer({
             });
 
             hls.on(Hls.Events.ERROR, (_, data) => {
-              if (destroyed) return;
-              const responseCode = (data as { response?: { code?: number } }).response?.code;
-              const isManifestLoadFailure =
-                data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-                data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
-              const hasProcessingLikeStatus =
-                responseCode === undefined ||
-                responseCode === 0 ||
-                responseCode === 403 ||
-                responseCode === 404 ||
-                responseCode === 423 ||
-                responseCode === 429 ||
-                responseCode === 503;
-              const isLikelyProcessing = isManifestLoadFailure && hasProcessingLikeStatus;
-              const isNetworkPreMetadataProcessing =
-                data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-                hasProcessingLikeStatus &&
-                videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-              const isUnknownPreMetadataProcessing =
-                !data.details && !data.type && videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-              if (
-                isLikelyProcessing ||
-                isNetworkPreMetadataProcessing ||
-                isUnknownPreMetadataProcessing
-              ) {
+              if (destroyed || hlsInstance !== hls) return;
+              // hls.js can release a manual quality lock to recover a failed level.
+              // Keep the stored preference for the next video.
+              if (!data.fatal && hls.autoLevelEnabled) setSelectedQualityLevel(-1);
+              const responseCode = data.response?.code;
+              if (isPendingBunnyStream(data, videoEl)) {
                 // A 403 here is either a video still encoding or a grant that expired
                 // before playback started (a tab left open overnight). Ask for a fresh
                 // grant; the hook throttles this, and the retries pick it up.
                 if (responseCode === 403) void bunnySourceRef.current?.refresh();
-                if (activateOriginalFallback()) {
-                  return;
-                }
-                setIsReady(false);
-                setBunnyPlaybackState('processing');
-                scheduleRetry(retryHlsLoad);
+                waitForStream();
                 return;
               }
 
@@ -951,7 +983,8 @@ export function useVideoPlayer({
               }
             });
           } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-            videoEl.src = currentPlaylistUrl();
+            setSelectedQualityLevel(-1);
+            videoEl.src = retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl();
             videoEl.load();
           } else {
             setBunnyPlaybackState('error');
@@ -973,7 +1006,8 @@ export function useVideoPlayer({
               wasPlaying: !videoEl.paused,
             };
           }
-          if (reason === 'decode' && originalIsChosen && !isAutoOriginal) {
+          if (reason !== 'switch') originalFailed = true;
+          if (reason === 'decode' && !isAutoOriginal) {
             originalDecodeFailedRef.current = true;
             // Once per page: a remembered Original that never decodes here (ProRes in
             // Chrome, say) would otherwise repeat this on every video.
@@ -984,9 +1018,7 @@ export function useVideoPlayer({
               );
             }
           }
-          originalIsChosen = false;
           isAutoOriginal = false;
-          clearRetryTimer();
           setAutoPlaysOriginal(false);
           setIsReady(false);
           videoEl.removeAttribute('src');
@@ -995,8 +1027,7 @@ export function useVideoPlayer({
         };
         bunnySwitchToHlsRef.current = leaveOriginalForHls;
 
-        // Auto checks the size first: the length alone says nothing about a 4K ProRes
-        // source, and Bunny exposes Content-Length to cross-origin requests.
+        // Try HLS first for oversized originals unless explicitly selected.
         const startAutoOriginal = () => {
           fetch(currentOriginalUrl(), { method: 'HEAD' })
             .then((response) =>
@@ -1011,7 +1042,6 @@ export function useVideoPlayer({
                 preferredHeightRef.current !== null ||
                 (pendingHlsQualityRef.current ?? -1) >= 0;
               if (renditionPicked || !(size > 0) || size > AUTO_ORIGINAL_MAX_BYTES) {
-                originalIsChosen = false;
                 isAutoOriginal = false;
                 startHlsPlayback();
                 return;
@@ -1021,8 +1051,17 @@ export function useVideoPlayer({
             });
         };
 
-        if (sourceMode === 'original' && bunnyOriginalUrl) {
-          if (isAutoOriginal) {
+        if (
+          (effectiveSourcePreference === 'auto' || !originalPickedHere) &&
+          activeVersionId &&
+          localReviewFile(activeVersionId)
+        ) {
+          const time = takeUploadTime(activeVersionId);
+          if (time > 0 && !bunnySourceSwitchResumeRef.current)
+            bunnySourceSwitchResumeRef.current = { time, wasPlaying: false };
+          waitForStream();
+        } else if (sourceMode === 'original' && bunnyOriginalUrl) {
+          if (isAutoOriginal || !originalPickedHere) {
             startAutoOriginal();
           } else {
             setActiveBunnySource('original');
@@ -1061,7 +1100,7 @@ export function useVideoPlayer({
           },
           destroy: () => {
             destroyed = true;
-            clearRetryTimer();
+            stopPreview?.();
             stopBunnyFrameTracking();
             videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
             videoEl.removeEventListener('play', onPlay);
@@ -1243,10 +1282,6 @@ export function useVideoPlayer({
         }
         hlsRef.current = null;
       }
-      if (bunnyRetryTimerRef.current) {
-        clearTimeout(bunnyRetryTimerRef.current);
-        bunnyRetryTimerRef.current = null;
-      }
       stopBunnyFrameTracking();
     };
   }, [
@@ -1257,6 +1292,7 @@ export function useVideoPlayer({
     canInitializePlayer,
     formatBunnyQualityLabel,
     effectiveSourcePreference,
+    originalPickedHere,
     originalRetryNonce,
     autoOriginalAllowed,
     hlsRef,
@@ -1694,7 +1730,7 @@ export function useVideoPlayer({
 
       if (level === -2) {
         writeStoredQualityPreference({ mode: 'original' });
-        setOriginalPickedHere(true);
+        setOriginalPickedFor(activeVersionId);
         preferredHeightRef.current = null;
         skipAutoOriginalRef.current = false;
         if (effectiveSourcePreference === 'original') {
@@ -1771,6 +1807,7 @@ export function useVideoPlayer({
       activeBunnySource,
       activeProviderId,
       effectiveSourcePreference,
+      activeVersionId,
       hlsRef,
       isPlaying,
       playerRef,
@@ -1898,6 +1935,8 @@ export function useVideoPlayer({
     setCurrentTime,
     videoDuration,
     durationVersionId: durationMeasurement.versionId,
+    isLocalPreview,
+    isReviewCopy,
     setVideoDuration,
     isPlaying,
     isLoopEnabled,

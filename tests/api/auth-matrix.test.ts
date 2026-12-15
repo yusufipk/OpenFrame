@@ -173,7 +173,7 @@ vi.mock('@/lib/r2', async (importOriginal) => {
 // The count guard
 // ---------------------------------------------------------------------------
 // Bump this only together with a new entry in ROUTE_CASES or in PUBLIC_ROUTES.
-const EXPECTED_ROUTE_MODULE_COUNT = 91;
+const EXPECTED_ROUTE_MODULE_COUNT = 92;
 
 /**
  * Routes that are public by design, and why. Everything else must reject an
@@ -220,6 +220,10 @@ const PUBLIC_ROUTES: ReadonlyMap<string, string> = new Map([
     // event name, so nothing a caller sends can forge a signup or a payment.
     // Covered in tests/api/analytics-events.test.ts.
     'anonymous CTA beacon, restricted to one event name and to same-origin callers',
+  ],
+  [
+    'bunny/webhook/route.ts',
+    'Bunny Stream, authenticated by a signature over the raw request body',
   ],
   [
     'stripe/webhook/route.ts',

@@ -1,5 +1,8 @@
 'use client';
 
+import { freezeReview, finishReview, readReview } from '@/lib/client/upload-review';
+import { offerReviewCopy } from '@/lib/client/review-copy';
+import { rememberLocalReview } from '@/lib/client/local-review';
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import * as tus from 'tus-js-client';
@@ -127,42 +130,62 @@ export function useVersionActions({
       throw apiRequestError(initPayload, 'Failed to initialize upload');
     }
     const {
-      data: { videoId: bunnyVideoId, libraryId, signature, expirationTime, uploadToken },
+      data: {
+        videoId: bunnyVideoId,
+        libraryId,
+        signature,
+        expirationTime,
+        uploadToken,
+        reviewCopyAvailable,
+      },
     } = await initRes.json();
 
     // The remote video exists from here on, so it is cleanable from here on.
     onPendingCleanup({ bunnyVideoId, uploadToken });
 
-    await new Promise((resolve, reject) => {
-      setNewVersionUploadStatus('Uploading video...');
-      const upload = new tus.Upload(file, {
-        ...BUNNY_TUS_OPTIONS,
-        headers: {
-          AuthorizationSignature: signature,
-          AuthorizationExpire: expirationTime.toString(),
-          VideoId: bunnyVideoId,
-          LibraryId: libraryId,
-        },
-        metadata: {
-          filetype: file.type,
-          title,
-        },
-        onError: (error) => reject(new Error(`Upload failed: ${error.message}`)),
-        onProgress: (bytesUploaded, bytesTotal) => {
-          const percentage = ((bytesUploaded / bytesTotal) * 100).toFixed(1);
-          setNewVersionUploadProgress(Number(percentage));
-          setNewVersionUploadStatus(`Uploading... ${percentage}%`);
-        },
-        onSuccess: () => {
-          setNewVersionUploadStatus('Processing video...');
-          resolve(true);
-        },
-      });
-      pinToCreatedUpload(upload);
-      upload.start();
+    const preview = offerReviewCopy(file, {
+      projectId,
+      videoId: bunnyVideoId,
+      uploadToken,
+      reviewCopyAvailable,
     });
+    try {
+      await new Promise((resolve, reject) => {
+        setNewVersionUploadStatus('Uploading video...');
+        const upload = new tus.Upload(file, {
+          ...BUNNY_TUS_OPTIONS,
+          headers: {
+            AuthorizationSignature: signature,
+            AuthorizationExpire: expirationTime.toString(),
+            VideoId: bunnyVideoId,
+            LibraryId: libraryId,
+          },
+          metadata: {
+            filetype: file.type,
+            title,
+          },
+          onError: (error) => reject(new Error(`Upload failed: ${error.message}`)),
+          onProgress: (bytesUploaded, bytesTotal) => {
+            const percentage = ((bytesUploaded / bytesTotal) * 100).toFixed(1);
+            setNewVersionUploadProgress(Number(percentage));
+            setNewVersionUploadStatus(`Uploading... ${percentage}%`);
+          },
+          onSuccess: () => {
+            setNewVersionUploadStatus('Processing video...');
+            resolve(true);
+          },
+        });
+        pinToCreatedUpload(upload);
+        upload.start();
+      });
+      preview?.finish();
+    } catch (error) {
+      preview?.cancel();
+      throw error;
+    }
 
     return {
+      preview,
       finalVideoUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${bunnyVideoId}`,
       finalProviderId: 'bunny',
       finalProviderVideoId: bunnyVideoId,
@@ -189,6 +212,7 @@ export function useVersionActions({
     setNewVersionUploadStatus('');
     setNewVersionUploadProgress(0);
     let pendingCleanup: PendingVersionCleanup | null = null;
+    let preview: ReturnType<typeof offerReviewCopy>;
 
     try {
       if (mediaType === 'IMAGE') {
@@ -238,6 +262,7 @@ export function useVersionActions({
         const uploaded = await uploadNewVersionFile(versionFile, title, (cleanup) => {
           pendingCleanup = cleanup;
         });
+        if ('preview' in uploaded) preview = uploaded.preview;
         finalVideoUrl = uploaded.finalVideoUrl;
         finalProviderId = uploaded.finalProviderId;
         finalProviderVideoId = uploaded.finalProviderVideoId;
@@ -263,6 +288,8 @@ export function useVersionActions({
           thumbnailUrl: finalThumbnailUrl,
           duration: finalDuration,
           setActive: true,
+          reviewCopyRequested: preview?.requested(),
+          uploadComments: mode === 'file' ? freezeReview(versionFile) : undefined,
         }),
       });
 
@@ -273,6 +300,10 @@ export function useVersionActions({
 
       const versionData = await res.json();
       const newVersion = versionData.data;
+      if (mode === 'file' && versionFile && finalProviderId === 'bunny') {
+        rememberLocalReview(newVersion.id, versionFile, readReview(versionFile)?.time);
+      }
+      if (mode === 'file' && versionFile) finishReview(versionFile, true);
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));
@@ -291,6 +322,8 @@ export function useVersionActions({
       setNewVersionUploadStatus('');
       pendingCleanup = null;
     } catch (err) {
+      if (mode === 'file' && versionFile) finishReview(versionFile, false);
+      preview?.cancel();
       const errorObj = err as Error;
       if (pendingCleanup && projectId) {
         if ('objectKey' in pendingCleanup) {

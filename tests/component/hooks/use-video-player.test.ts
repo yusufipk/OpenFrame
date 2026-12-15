@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
+import { rememberLocalReview, forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import type { PlayerAdapter, Version } from '@/components/video-page/types';
 
@@ -48,6 +49,7 @@ function createVideoStub() {
     pause: vi.fn(() => {
       video.paused = true;
     }),
+    canPlayType: () => 'probably',
     load: vi.fn(),
     removeAttribute: vi.fn(),
     addEventListener: (type: string, handler: () => void) => {
@@ -109,7 +111,7 @@ function makeTimeline(): HTMLDivElement {
   return timeline;
 }
 
-function renderPlayer(overrides: Partial<Params> = {}) {
+function renderPlayer(overrides: Partial<Params> = {}, fireMetadata = true) {
   const video = createVideoStub();
   const timeline = makeTimeline();
   const readout = document.createElement('div');
@@ -147,7 +149,7 @@ function renderPlayer(overrides: Partial<Params> = {}) {
   });
   // Without metadata the hook has no duration, so nothing would clamp.
   act(() => {
-    video.fire('loadedmetadata');
+    if (fireMetadata) video.fire('loadedmetadata');
   });
 
   return { ...rendered, params, video, timeline, readout };
@@ -225,6 +227,296 @@ beforeEach(() => {
   // dereference undefined.
   document.head.appendChild(document.createElement('script'));
   vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+function bunnyPlaylist(url: string) {
+  return new Response(
+    url.includes('360p/')
+      ? '#EXTM3U\n#EXTINF:2,\nvideo0.ts'
+      : '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8'
+  );
+}
+
+describe('local Bunny upload handoff', () => {
+  function openBunny(duration: number | null = 1261) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'HEAD')
+          return new Response(null, { headers: { 'content-length': '30000000' } });
+        if (url.includes('wait=ready')) return Response.json({ data: { listening: false } });
+        return bunnyPlaylist(url);
+      })
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    return renderPlayer(
+      {
+        autoOriginalAllowed: true,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      },
+      false
+    );
+  }
+
+  it.each(['playing', 'paused', 'interrupted'])(
+    'restores the pending original on handoff (%s)',
+    async (mode) => {
+      const { video, result } = openBunny();
+      video.readyState = 0;
+      act(() => video.fire('error'));
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(result.current.autoPlaysOriginal).toBe(true);
+      video.currentTime = 45;
+      if (mode !== 'paused') startPlayback(video);
+      if (mode === 'interrupted') {
+        video.load.mockImplementation(() => {
+          video.paused = true;
+          video.currentTime = 0;
+          video.readyState = 0;
+        });
+        act(() => video.fire('error'));
+        expect(result.current.isPlaying).toBe(false);
+        expect(result.current.isReady).toBe(false);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(video.src).toContain('/playlist.m3u8');
+      expect(result.current.autoPlaysOriginal).toBe(false);
+      expect(result.current.isPlaying).toBe(false);
+      video.currentTime = 0;
+      video.paused = true;
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(video.currentTime).toBe(45);
+      expect(video.paused).toBe(mode === 'paused');
+    }
+  );
+
+  it('keeps the playhead across a late copy and restores just the working original after the copy fails', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response('', { status: 404 }))
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    let copy: string | undefined;
+    const refresh = vi.fn(async () => {
+      copy = 'https://storage.test/preview.mp4';
+      return 'https://example.org/v/';
+    });
+    const { video, result } = renderPlayer(
+      {
+        autoOriginalAllowed: true,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+        bunnySource: {
+          getLatestBaseUrl: () => 'https://example.org/v/',
+          mayHaveCopy: () => true,
+          getPreviewUrl: () => copy,
+          refresh,
+        },
+      },
+      false
+    );
+    video.readyState = 0;
+    act(() => video.fire('error'));
+    video.readyState = 2;
+    act(() => video.fire('loadedmetadata'));
+    video.currentTime = 38;
+    expect(video.src).toContain('/original');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60000);
+    });
+    expect(video.src).toBe(copy);
+    video.currentTime = 0;
+    act(() => video.fire('loadedmetadata'));
+    expect(video.currentTime).toBe(38);
+    expect(result.current.isReviewCopy).toBe(true);
+    act(() => video.fire('error'));
+    expect(video.src).toContain('/original');
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(65000);
+    });
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(video.src).toContain('/original');
+  });
+
+  it('keeps an unknown long original attached until a rendition is available', async () => {
+    const { video, result } = openBunny(null);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/original');
+    video.load.mockClear();
+    act(() => video.fire('loadedmetadata'));
+    expect(video.load).not.toHaveBeenCalled();
+    expect(result.current.autoPlaysOriginal).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/playlist.m3u8');
+  });
+
+  it('never retries an audio-only original while the stream is pending', async () => {
+    const { video, result } = openBunny(10);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/original');
+    video.videoWidth = 0;
+    act(() => video.fire('loadedmetadata'));
+    video.readyState = 0;
+    act(() => video.fire('error'));
+    expect(result.current.autoPlaysOriginal).toBe(false);
+    expect(video.src).not.toContain('/original');
+  });
+
+  it('checks a remembered original before spending bandwidth on a large file', async () => {
+    window.localStorage.setItem('openframe:playback-quality', '{"mode":"original"}');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { headers: { 'content-length': '2147483648' } }))
+    );
+    const { video, result } = renderPlayer({
+      autoOriginalAllowed: true,
+      activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 120 },
+      activeProviderId: 'bunny',
+      embedUrl: 'https://example.org/v/playlist.m3u8',
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/v/playlist.m3u8');
+    expect(result.current.selectedQualityLevel).toBe(-1);
+  });
+  it.each([true, false])(
+    'uses the original during processing only when allowed=%s',
+    async (allowed) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          url.includes('wait=ready')
+            ? Response.json({ data: { listening: false } })
+            : bunnyPlaylist(String(url))
+        )
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { video, result } = renderPlayer({
+        autoOriginalAllowed: allowed,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      });
+      video.readyState = 0;
+      act(() => video.fire('error'));
+      expect(video.src.includes('/original')).toBe(allowed);
+      expect(result.current.autoPlaysOriginal).toBe(allowed);
+      if (allowed) {
+        act(() => video.fire('error'));
+        expect(result.current.autoPlaysOriginal).toBe(false);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(video.src).toContain('/playlist.m3u8?retry=');
+      act(() => video.fire('error'));
+      expect(video.src).not.toContain('/original');
+    }
+  );
+  it.each([true, false])(
+    'keeps the playhead and paused=%s after a ready callback',
+    async (paused) => {
+      const file = new File(['video'], 'review.mp4');
+      rememberLocalReview('ver1', file);
+      onTestFinished(() => {
+        forgetLocalReview('ver1');
+        vi.unstubAllGlobals();
+      });
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL() {
+            return `blob:${window.location.origin}/local-cut`;
+          }
+          static revokeObjectURL = vi.fn();
+        }
+      );
+      let wake!: (response: Response) => void;
+      const waiting = new Promise<Response>((resolve) => {
+        wake = resolve;
+      });
+      let ready = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url === '/api/versions/ver1/playback?wait=ready') return waiting;
+          return ready ? bunnyPlaylist(String(url)) : new Response('', { status: 404 });
+        })
+      );
+      const { video, result } = renderPlayer({
+        autoOriginalAllowed: true,
+        activeVersion: { ...makeVersion(), providerId: 'bunny' },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      });
+      expect(video.src).toBe(`blob:${window.location.origin}/local-cut`);
+      expect(result.current.isLocalPreview).toBe(true);
+      expect(result.current.autoPlaysOriginal).toBe(false);
+      expect(localReviewFile('ver1')).toBe(file);
+      video.currentTime = 23.75;
+      if (!paused) startPlayback(video);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        ready = true;
+        wake(Response.json({ data: { ready: true } }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(video.src).toContain('/v/playlist.m3u8');
+      expect(result.current.isLocalPreview).toBe(false);
+      expect(localReviewFile('ver1')).toBe(file);
+      video.currentTime = 0;
+      video.paused = true;
+      video.readyState = 0;
+      // A readable master can still point at a missing rendition.
+      vi.mocked(fetch).mockImplementation(async (url) =>
+        String(url).includes('wait=ready')
+          ? Response.json({ data: { listening: false } })
+          : bunnyPlaylist(String(url))
+      );
+      act(() => video.fire('error'));
+      expect(video.src).toBe('blob:' + window.location.origin + '/local-cut');
+      expect(result.current.isLocalPreview).toBe(true);
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(video.currentTime).toBe(23.75);
+      expect(video.paused).toBe(paused);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3999);
+      });
+      expect(result.current.isLocalPreview).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(video.src).toContain('/v/playlist.m3u8');
+      expect(localReviewFile('ver1')).toBe(file);
+      video.currentTime = 0;
+      video.paused = true;
+      act(() => video.fire('loadedmetadata'));
+      expect(localReviewFile('ver1')).toBeUndefined();
+      expect(video.currentTime).toBe(23.75);
+      expect(video.paused).toBe(paused);
+    }
+  );
 });
 
 describe('useVideoPlayer looping', () => {

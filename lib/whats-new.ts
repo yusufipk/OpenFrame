@@ -16,6 +16,12 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    date: '2026-12-15',
+    title: 'Review while you upload',
+    description:
+      'Play supported videos from your device and leave timed comments while uploading. For files over 7 GB, you can create a 720p preview for others and turn the prompt off in Settings.',
+  },
+  {
     date: '2026-10-29',
     title: 'Send your timeline markers back as comments',
     description:

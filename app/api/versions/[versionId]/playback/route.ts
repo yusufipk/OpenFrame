@@ -1,3 +1,7 @@
+import { REVIEW_JOB_MS, REVIEW_MIN_BYTES } from '@/lib/review-copy';
+import { hasR2Config } from '@/lib/feature-flags';
+import { reviewCopyUrl } from '@/lib/bunny-review-copy';
+import { waitForBunny, webhookConfig } from '@/lib/bunny-ready';
 import { NextRequest } from 'next/server';
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
@@ -29,6 +33,9 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const version = await db.videoVersion.findUnique({
       where: { id: versionId },
       select: {
+        reviewCopyRequested: true,
+        sizeBytes: true,
+        createdAt: true,
         providerId: true,
         videoId: true,
         video: { select: { id: true, projectId: true } },
@@ -61,10 +68,26 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       return apiErrors.badRequest('Playback URLs are issued for Bunny versions only');
     }
 
+    if (request.nextUrl.searchParams.get('wait') === 'ready') {
+      const listening = Boolean(webhookConfig());
+      const ready = listening && (await waitForBunny(version.videoId, request.signal));
+      return withCacheControl(successResponse({ listening, ready }), 'private, no-store');
+    }
+
     const signed = signBunnyVideoDirectory(version.videoId);
     if (!signed) return apiErrors.notFound('Playback');
 
-    return withCacheControl(successResponse(signed), 'private, no-store');
+    const previewUrl = version.reviewCopyRequested ? await reviewCopyUrl(version) : undefined;
+    const previewPending =
+      version.reviewCopyRequested &&
+      !previewUrl &&
+      version.sizeBytes > BigInt(REVIEW_MIN_BYTES) &&
+      Date.now() - version.createdAt.getTime() < REVIEW_JOB_MS &&
+      hasR2Config();
+    return withCacheControl(
+      successResponse({ ...signed, previewUrl, ...(previewPending && { previewPending: true }) }),
+      'private, no-store'
+    );
   } catch (error) {
     logError('Error issuing playback URL:', error);
     return apiErrors.internalError('Failed to issue playback URL');

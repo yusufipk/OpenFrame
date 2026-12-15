@@ -12,7 +12,9 @@ import {
   createBunnyUploadToken,
   readBunnyUploadGrant,
 } from '@/lib/bunny-upload-token';
-import { isBunnyUploadsEnabled } from '@/lib/feature-flags';
+import { createReviewPut, dropReviewCopy } from '@/lib/bunny-review-copy';
+import { REVIEW_MIN_BYTES, REVIEW_JOB_MS } from '@/lib/review-copy';
+import { isBunnyUploadsEnabled, hasR2Config } from '@/lib/feature-flags';
 import { canonicalBunnyThumbnailUrl } from '@/lib/bunny-cdn-token';
 import { logError } from '@/lib/logger';
 import {
@@ -73,6 +75,72 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     }
 
     const body = await request.json().catch(() => null);
+    if (body?.previewSizeBytes !== undefined) {
+      const { videoId, uploadToken, previewSizeBytes } = body;
+      if (
+        typeof videoId !== 'string' ||
+        typeof uploadToken !== 'string' ||
+        !isBunnyUploadsEnabled()
+      )
+        return apiErrors.forbidden();
+      const grant = readBunnyUploadGrant(uploadToken, {
+        userId: session.user.id,
+        projectId,
+        videoId,
+      });
+      if (!grant?.declaredSizeBytes || grant.declaredSizeBytes <= BigInt(REVIEW_MIN_BYTES))
+        return apiErrors.forbidden();
+      const editable = await getProjectWithEditAccess(
+        projectId,
+        session.user.id,
+        grant.folderId,
+        grant.targetVideoId
+      );
+      if (!editable) return apiErrors.forbidden();
+      // A cancelled upload still has a valid signature. On metered hosts the
+      // reservation is released on cancel, so it must still exist to mint a URL.
+      // Saving removes the hold and creates the version in one commit. If
+      // the hold is already gone, the subsequent read must see the new row.
+      const active = grant.reservationId
+        ? await db.uploadReservation.findFirst({
+            where: {
+              id: grant.reservationId,
+              billedUserId: editable.workspace.ownerId,
+              purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
+              expiresAt: { gt: new Date() },
+            },
+            select: { id: true },
+          })
+        : true;
+      const attached = await db.videoVersion.findFirst({
+        where: { providerId: 'bunny', videoId },
+        select: {
+          reviewCopyRequested: true,
+          uploadedById: true,
+          createdAt: true,
+          sizeBytes: true,
+          video: { select: { id: true, projectId: true, folderId: true } },
+        },
+      });
+      // The upload can finish before the browser encoder. Keep that upload's
+      // short write window bound to its original editor and destination.
+      if (
+        attached
+          ? !attached.reviewCopyRequested ||
+            attached.uploadedById !== session.user.id ||
+            attached.sizeBytes !== grant.declaredSizeBytes ||
+            attached.video.projectId !== projectId ||
+            (grant.targetVideoId
+              ? attached.video.id !== grant.targetVideoId
+              : attached.video.folderId !== grant.folderId) ||
+            Date.now() - attached.createdAt.getTime() >= REVIEW_JOB_MS
+          : !active
+      )
+        return apiErrors.conflict('Upload no longer pending');
+      const presignedPutUrl = await createReviewPut(videoId, previewSizeBytes);
+      if (!presignedPutUrl) return apiErrors.badRequest('Invalid preview upload');
+      return withCacheControl(successResponse({ presignedPutUrl }), 'private, no-store');
+    }
     const folderId = contentId(body?.folderId);
     const targetVideoId = contentId(body?.targetVideoId);
     const project = await getProjectWithEditAccess(
@@ -112,6 +180,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       return apiErrors.badRequest(declaredSize.error);
     }
 
+    const offerCopy =
+      hasR2Config() &&
+      declaredSize.sizeBytes > BigInt(REVIEW_MIN_BYTES) &&
+      (
+        await db.user.findUnique({
+          where: { id: session.user.id },
+          select: { askForReviewCopy: true },
+        })
+      )?.askForReviewCopy;
     const quotaError = await enforceStorageQuota(
       billedUserId,
       declaredSize.sizeBytes,
@@ -203,6 +280,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       signature,
       expirationTime,
       uploadToken,
+      ...(offerCopy && { reviewCopyAvailable: true }),
       videoUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${videoId}`,
       thumbnailUrl: canonicalBunnyThumbnailUrl(videoId),
     });
@@ -283,6 +361,8 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
     });
     if (!cleaned) return apiErrors.conflict('This upload has already been attached');
 
+    if (grant.declaredSizeBytes && grant.declaredSizeBytes > BigInt(REVIEW_MIN_BYTES))
+      await dropReviewCopy(videoId);
     const response = successResponse({ message: 'Pending upload cleaned up' });
     return withCacheControl(response, 'private, no-store');
   } catch (error) {

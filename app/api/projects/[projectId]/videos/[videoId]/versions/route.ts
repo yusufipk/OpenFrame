@@ -1,4 +1,7 @@
-import { getSession, withApiToken } from '@/lib/api-tokens';
+import { REVIEW_MIN_BYTES } from '@/lib/review-copy';
+import { announceUploadComments } from '@/lib/upload-comment-events';
+import { parseUploadComments } from '@/lib/upload-comments';
+import { apiTokenScopeRefusal, getSession, withApiToken } from '@/lib/api-tokens';
 import { contentTransaction, ContentError } from '@/lib/content-mutations';
 import { checkVideoAccess } from '@/lib/content-access';
 import { NextRequest } from 'next/server';
@@ -162,6 +165,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       typeof providerVideoId === 'string' ? providerVideoId.trim() : '';
     const normalizedUploadToken = typeof uploadToken === 'string' ? uploadToken.trim() : '';
 
+    if (body.uploadComments !== undefined) {
+      const refusal = apiTokenScopeRefusal('comments:write');
+      if (refusal) return refusal;
+      if (normalizedProviderId !== 'bunny' && normalizedProviderId !== 'r2')
+        return apiErrors.badRequest('Upload comments require a direct video upload');
+    }
+    const initialComments = parseUploadComments(body.uploadComments, session.user.id);
+    if (!initialComments) return apiErrors.badRequest('Invalid upload comments');
+
     let versionSizeBytes = BigInt(0);
     let bunnyReservation: string | null = null;
     let persistedProviderVideoId = normalizedProviderVideoId;
@@ -305,16 +317,30 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
                 : thumbnailUrl || null,
           duration: duration || null,
           sizeBytes: versionSizeBytes,
+          reviewCopyRequested:
+            normalizedProviderId === 'bunny' &&
+            versionSizeBytes > BigInt(REVIEW_MIN_BYTES) &&
+            body.reviewCopyRequested === true,
           isActive: setActive ?? false,
           videoParentId: videoId,
           // The caller, or the owner of the API token the request came in on.
           uploadedById: session.user.id,
+          ...initialComments,
         },
         include: {
           _count: { select: { comments: true } },
         },
       });
     });
+
+    if (initialComments.comments)
+      await announceUploadComments(
+        initialComments.comments.createMany.data,
+        version.id,
+        video,
+        video.project,
+        { id: session.user.id, name: session.user.name }
+      ).catch((err) => logError('Failed to announce upload comments', err));
 
     // Notify everyone who can see the video (fire-and-forget, skips the uploader)
     const baseUrl = process.env.NEXTAUTH_URL || '';

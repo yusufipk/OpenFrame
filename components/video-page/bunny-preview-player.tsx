@@ -12,6 +12,10 @@ import {
   useState,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
+import {
+  attachBunnyHls,
+  isPendingBunnyStream,
+} from '@/components/video-page/hooks/bunny-stream-status';
 import { Loader2, Pause, Play } from 'lucide-react';
 import {
   enterPreviewFullscreen,
@@ -246,27 +250,6 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
         return true;
       };
 
-      const activateOriginalFallback = (): boolean => {
-        if (!originalUrl) return false;
-        sourceMode = 'original';
-        usingHlsJs = false;
-        clearRetryTimer();
-        if (hlsRef.current) {
-          try {
-            hlsRef.current.destroy();
-          } catch {
-            /* ignore */
-          }
-          hlsRef.current = null;
-        }
-        hlsInstance = null;
-        setSelectedQualityLevel(-2);
-        setBunnyPlaybackState('processing');
-        setIsReady(false);
-        retryOriginalLoad();
-        return true;
-      };
-
       const syncDuration = () => {
         if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
           cachedDuration = videoEl.duration;
@@ -368,7 +351,6 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
           return;
         }
         if (sourceMode === 'hls') {
-          if (activateOriginalFallback()) return;
           setIsReady(false);
           setBunnyPlaybackState('processing');
           scheduleRetry(retryNativeLoad);
@@ -420,14 +402,7 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
         const hls = new Hls({ autoStartLoad: false });
         hlsInstance = hls;
         hlsRef.current = hls;
-        hls.attachMedia(videoEl);
-
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-          if (!destroyed) {
-            // A re-attach after a token refresh lands here too, so read the latest.
-            hls.loadSource(currentPlaylistUrl() ?? playlistUrl);
-          }
-        });
+        attachBunnyHls(hls, videoEl, () => currentPlaylistUrl() ?? playlistUrl);
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
           if (destroyed) return;
@@ -441,37 +416,14 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
 
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (destroyed) return;
-          const responseCode = (data as { response?: { code?: number } }).response?.code;
-          const isManifestLoadFailure =
-            data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-            data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
-          const hasProcessingLikeStatus =
-            responseCode === undefined ||
-            responseCode === 0 ||
-            responseCode === 403 ||
-            responseCode === 404 ||
-            responseCode === 423 ||
-            responseCode === 429 ||
-            responseCode === 503;
-          const isLikelyProcessing = isManifestLoadFailure && hasProcessingLikeStatus;
-          const isNetworkPreMetadataProcessing =
-            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-            hasProcessingLikeStatus &&
-            videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-          const isUnknownPreMetadataProcessing =
-            !data.details && !data.type && videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-
-          if (
-            isLikelyProcessing ||
-            isNetworkPreMetadataProcessing ||
-            isUnknownPreMetadataProcessing
-          ) {
+          // hls.js can release a manual quality lock to recover a failed level.
+          // Keep the stored preference for the next video.
+          if (!data.fatal && hls.autoLevelEnabled) setSelectedQualityLevel(-1);
+          const responseCode = data.response?.code;
+          if (isPendingBunnyStream(data, videoEl)) {
             // Either still encoding or a grant that expired before playback started;
             // the hook throttles the refresh and the retries pick it up.
             if (responseCode === 403) void bunnyPlaybackRef.current.refresh();
-            if (activateOriginalFallback()) {
-              return;
-            }
             setIsReady(false);
             setBunnyPlaybackState('processing');
             scheduleRetry(retryHlsLoad);

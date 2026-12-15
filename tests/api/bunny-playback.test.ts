@@ -5,6 +5,7 @@
 // come from a malformed request, it is paired with a success on the same fixture,
 // so the 404 or 403 can only have come from the access check.
 
+import { notifyBunnyReady } from '@/lib/bunny-ready';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoAssetKind, VideoAssetProvider } from '@prisma/client';
 import { db } from '@/lib/db';
@@ -83,6 +84,36 @@ afterEach(() => {
 });
 
 describe('GET /api/versions/[versionId]/playback', () => {
+  it('only wakes an authorized viewer for their own version', async () => {
+    const { version, owner, bunnyId } = await seedBunnyVersion();
+    vi.stubEnv('BUNNY_STREAM_READ_ONLY_KEY', 'fixture');
+    const wait = () =>
+      callRoute(
+        versionPlayback,
+        apiRequest('/api/versions/' + version.id + '/playback?wait=ready'),
+        { versionId: version.id }
+      );
+    signedOut();
+    expect((await wait()).status).toBe(404);
+    signedInAs(await createUser());
+    expect((await wait()).status).toBe(404);
+    signedInAs(owner);
+    vi.stubEnv('BUNNY_STREAM_LIBRARY_ID', '');
+    vi.stubEnv('NEXT_PUBLIC_BUNNY_STREAM_LIBRARY_ID', '');
+    expect(await readData(await wait())).toEqual({ listening: false, ready: false });
+    vi.stubEnv('BUNNY_STREAM_LIBRARY_ID', '42');
+    const interval = setInterval(() => notifyBunnyReady(bunnyId), 50);
+    try {
+      const allowed = await wait();
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers.get('cache-control')).toContain('no-store');
+      expect(await readData(allowed)).toEqual({ listening: true, ready: true });
+      expect(await db.videoVersion.count({ where: { id: version.id } })).toBe(1);
+    } finally {
+      clearInterval(interval);
+    }
+  });
+
   it('refuses an anonymous caller without saying whether the version exists', async () => {
     const fixture = await seedBunnyVersion();
     signedOut();

@@ -1,5 +1,6 @@
 'use client';
 
+import { LocalUploadPreview } from '@/components/local-upload-preview';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -101,6 +102,7 @@ export default function NewVideoPageClient({
   });
   const isUploadingFile = isLoading && uploadMode === 'file';
   const isMultiFileUpload = selectedFiles.length > 1;
+  const uploadingFile = isUploadingFile ? selectedFiles[Math.max(0, currentUploadIndex - 1)] : null;
   const leaveWarningMessage =
     'A file upload is in progress. Leaving this page will interrupt it. Do you want to leave?';
 
@@ -347,7 +349,7 @@ export default function NewVideoPageClient({
       return;
     }
 
-    await uploadProjectVideo(projectId, file, {
+    const reviewedId = await uploadProjectVideo(projectId, file, {
       folderId,
       provider: directUploadProvider,
       title,
@@ -368,6 +370,7 @@ export default function NewVideoPageClient({
 
     pendingUploadRef.current = null;
     activeTusUploadRef.current = null;
+    return reviewedId;
   };
 
   const uploadMultipleFiles = async (files: File[]) => {
@@ -504,8 +507,10 @@ export default function NewVideoPageClient({
       }
 
       if (selectedFiles.length === 1) {
-        await uploadSingleFileWithForm(selectedFiles[0]);
-        router.push(`/projects/${projectId}`);
+        const reviewedId = await uploadSingleFileWithForm(selectedFiles[0]);
+        router.push(
+          reviewedId ? `/projects/${projectId}/videos/${reviewedId}` : `/projects/${projectId}`
+        );
         return;
       }
 
@@ -811,6 +816,12 @@ export default function NewVideoPageClient({
               </p>
             )}
 
+            {isUploadingFile && (
+              <LocalUploadPreview
+                file={uploadingFile && !isImageFile(uploadingFile) ? uploadingFile : null}
+                progress={uploadProgress}
+              />
+            )}
             {uploadStatus && (
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground">{uploadStatus}</p>

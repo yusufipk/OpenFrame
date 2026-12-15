@@ -1,5 +1,6 @@
 'use client';
 
+import { LocalUploadPreview } from '@/components/local-upload-preview';
 import { memo } from 'react';
 import {
   AlertCircle,
@@ -88,7 +89,7 @@ export const VersionActionsDialog = memo(function VersionActionsDialog({
           New Version
         </Button>
       </DialogTrigger>
-      <DialogContent>
+      <DialogContent className="max-h-[90dvh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>Add New Version</DialogTitle>
           <DialogDescription>
@@ -222,6 +223,9 @@ export const VersionActionsDialog = memo(function VersionActionsDialog({
             />
           </div>
 
+          {isCreatingVersion && newVersionMode === 'file' && mediaType !== 'IMAGE' && (
+            <LocalUploadPreview file={newVersionFile} progress={newVersionUploadProgress} />
+          )}
           {newVersionUploadStatus && (
             <div className="space-y-2">
               <p className="text-sm text-muted-foreground">{newVersionUploadStatus}</p>

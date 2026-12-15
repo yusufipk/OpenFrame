@@ -17,6 +17,30 @@ async function storedPreference(userId: string) {
 }
 
 describe('GET /api/settings/preferences', () => {
+  it('saves the prompt independently per user and restores it from settings', async () => {
+    const user = await createUser();
+    const other = await createUser();
+    signedInAs(user);
+    const pref = async (id: string) =>
+      db.user.findUniqueOrThrow({
+        where: { id },
+        select: { askForReviewCopy: true, requireProjectDeleteNameConfirmation: true },
+      });
+    expect((await pref(user.id)).askForReviewCopy).toBe(true);
+    const patch = (askForReviewCopy: unknown) =>
+      callRoute(preferencesRoute.PATCH, patchRequest({ askForReviewCopy }));
+    expect((await patch(false)).status).toBe(200);
+    expect(await pref(user.id)).toEqual({
+      askForReviewCopy: false,
+      requireProjectDeleteNameConfirmation: true,
+    });
+    expect((await pref(other.id)).askForReviewCopy).toBe(true);
+    expect((await patch('true')).status).toBe(400);
+    const get = await callRoute(preferencesRoute.GET, apiRequest('/api/settings/preferences'));
+    expect((await readData(get)).askForReviewCopy).toBe(false);
+    expect((await patch(true)).status).toBe(200);
+    expect((await pref(user.id)).askForReviewCopy).toBe(true);
+  });
   it('returns 401 without a session', async () => {
     signedOut();
 

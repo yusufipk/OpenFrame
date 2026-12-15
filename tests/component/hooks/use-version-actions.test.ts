@@ -1,3 +1,6 @@
+import { uploadProjectVideo } from '@/lib/client/project-video-upload';
+import * as reviewCopy from '@/lib/client/review-copy';
+import { localReviewFile, forgetLocalReview } from '@/lib/client/local-review';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
 import { act, renderHook, type RenderHookResult } from '@testing-library/react';
@@ -171,6 +174,7 @@ function makeFile(name = 'my clip.mp4') {
 }
 
 beforeEach(() => {
+  forgetLocalReview(createdVersion.id);
   tusUploads.length = 0;
   tusFailure = null;
   fetchMock = vi.fn((url: string) => {
@@ -392,6 +396,25 @@ describe('useVersionActions uploading a file to Bunny', () => {
     });
   }
 
+  it.each([true, false])(
+    'carries the preview choice on new files and versions, requested=%s',
+    async (requested) => {
+      const job = { requested: () => requested, finish: vi.fn(), cancel: vi.fn() };
+      vi.spyOn(reviewCopy, 'offerReviewCopy').mockReturnValue(job);
+      const file = makeFile();
+      Object.defineProperty(file, 'size', { value: 8000000000 });
+      await uploadProjectVideo(PROJECT_ID, file, { provider: 'bunny' });
+      expect(bodyOf(callsTo('/api/projects/' + PROJECT_ID + '/videos', 'POST')[0])).toMatchObject({
+        reviewCopyRequested: requested,
+      });
+      const harness = renderVersionActions({ directUploadsEnabled: true });
+      await createFromFile(harness, file);
+      expect(bodyOf(callsTo(VERSIONS_URL, 'POST')[0])).toMatchObject({
+        reviewCopyRequested: requested,
+      });
+      expect(job.finish).toHaveBeenCalledTimes(2);
+    }
+  );
   it('refuses the file tab when the host has direct uploads switched off', async () => {
     const harness = renderVersionActions({ directUploadsEnabled: false });
 
@@ -454,7 +477,9 @@ describe('useVersionActions uploading a file to Bunny', () => {
   it('registers the version against the Bunny embed and leaves the thumbnail to the server', async () => {
     const harness = renderVersionActions({ directUploadsEnabled: true });
 
-    await createFromFile(harness);
+    const file = makeFile();
+    await createFromFile(harness, file);
+    expect(localReviewFile(createdVersion.id)).toBe(file);
 
     expect(bodyOf(callsTo(VERSIONS_URL, 'POST')[0])).toEqual({
       videoUrl: 'https://iframe.mediadelivery.net/embed/1234/bunny-vid',

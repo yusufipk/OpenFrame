@@ -3,6 +3,7 @@ import {
   ListObjectsV2Command,
   type ListObjectsV2CommandInput,
 } from '@aws-sdk/client-s3';
+import { REVIEW_TTL_MS } from '../lib/review-copy';
 import { db, disconnectDb } from '../lib/db';
 import { r2Client, R2_BUCKET_NAME } from '../lib/r2';
 import { cleanupExpiredBillingWorkspaces } from './expired-billing-cleanup';
@@ -122,7 +123,10 @@ async function listCleanupCandidates(): Promise<{
 
       for (const item of contents) {
         if (!item.Key || !item.LastModified) continue;
-        if (item.LastModified.getTime() > cutoff) continue;
+        const deadline = item.Key.startsWith('videos/review-previews/')
+          ? Date.now() - REVIEW_TTL_MS
+          : cutoff;
+        if (item.LastModified.getTime() > deadline) continue;
 
         const url = keyToProxyUrl(item.Key);
         if (!url) continue;
