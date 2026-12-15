@@ -29,6 +29,7 @@ describe('720p opt-in', () => {
     vi.stubGlobal('fetch', vi.fn());
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -66,6 +67,29 @@ describe('720p opt-in', () => {
         headers: { 'content-type': 'video/mp4', 'if-none-match': '*' },
       })
     );
+  });
+  it('keeps a slow preview running after 20 seconds and reports a real timeout', () => {
+    vi.useFakeTimers();
+    const file = { size: 8000000000 } as File;
+    const job = offerReviewCopy(file, grant)!;
+    readCopyOffer(file)?.action?.();
+    vi.advanceTimersByTime(21000);
+    workers[0].onmessage?.({ data: { percent: 0.3 } });
+    expect(readCopyOffer(file)?.label).toContain('0.3%');
+    expect(job.requested()).toBe(true);
+    vi.advanceTimersByTime(30 * 60000 - 21000);
+    expect(readCopyOffer(file)?.label).toContain('timed out');
+    expect(job.requested()).toBe(false);
+    expect(terminate).toHaveBeenCalledOnce();
+  });
+  it('distinguishes a rejected preview upload from an encoding failure', async () => {
+    const file = { size: 8000000000 } as File;
+    offerReviewCopy(file, grant);
+    readCopyOffer(file)?.action?.();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 409 }));
+    workers[0].onmessage?.({ data: { blob: new Blob(['copy']) } });
+    await vi.waitFor(() => expect(readCopyOffer(file)?.label).toContain('Could not upload'));
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
   it('starts only on consent, stops on cancel and ignores a late result', async () => {
     const file = { size: 7000000001 } as File;

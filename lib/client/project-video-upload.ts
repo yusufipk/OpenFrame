@@ -115,9 +115,7 @@ async function saveUploadedVideo(
   const reviewed = readReview(localFile);
   if (versionId && bunny) rememberLocalReview(versionId, localFile, reviewed?.time);
   finishReview(localFile, true);
-  return reviewed?.comments.length || reviewed?.time
-    ? (targetVideoId ?? payload?.data?.id)
-    : undefined;
+  return targetVideoId ?? payload?.data?.id;
 }
 
 export async function uploadProjectVideo(
@@ -260,7 +258,7 @@ export async function uploadProjectVideo(
           reject(new Error(error.message));
         },
         onProgress: (bytesUploaded, bytesTotal) => {
-          const percentage = Number(((bytesUploaded / bytesTotal) * 100).toFixed(1));
+          const percentage = Math.floor((bytesUploaded / bytesTotal) * 1000) / 10;
           onProgress?.(percentage);
           onStatus?.(`Uploading... ${percentage}%`);
         },

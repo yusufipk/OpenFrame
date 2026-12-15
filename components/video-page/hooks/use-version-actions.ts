@@ -166,7 +166,7 @@ export function useVersionActions({
           },
           onError: (error) => reject(new Error(`Upload failed: ${error.message}`)),
           onProgress: (bytesUploaded, bytesTotal) => {
-            const percentage = ((bytesUploaded / bytesTotal) * 100).toFixed(1);
+            const percentage = (Math.floor((bytesUploaded / bytesTotal) * 1000) / 10).toFixed(1);
             setNewVersionUploadProgress(Number(percentage));
             setNewVersionUploadStatus(`Uploading... ${percentage}%`);
           },

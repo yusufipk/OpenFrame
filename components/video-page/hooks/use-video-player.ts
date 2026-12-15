@@ -15,7 +15,13 @@ import {
   attachBunnyHls,
   isPendingBunnyStream,
 } from '@/components/video-page/hooks/bunny-stream-status';
-import { forgetLocalReview, localReviewFile, takeUploadTime } from '@/lib/client/local-review';
+import { readReview, updateReview } from '@/lib/client/upload-review';
+import {
+  forgetLocalReview,
+  localReviewFile,
+  localVideoUrl,
+  takeUploadTime,
+} from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
@@ -67,6 +73,8 @@ const SHORT_CLIP_ORIGINAL_MAX_SECONDS = 20;
 const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 
 interface UseVideoPlayerParams {
+  uploadFile?: File;
+  uploadCopy?: File;
   /** The review video's ID, not the provider's media ID. */
   videoId: string;
   activeVersion: Version | undefined;
@@ -112,6 +120,8 @@ interface UseVideoPlayerParams {
 }
 
 export function useVideoPlayer({
+  uploadFile,
+  uploadCopy,
   videoId,
   activeVersion,
   activeVersionId,
@@ -138,6 +148,8 @@ export function useVideoPlayer({
   autoOriginalAllowed = false,
   bunnySource,
 }: UseVideoPlayerParams) {
+  const [unplayable, setUnplayable] = useState<File>();
+  const localSource = uploadFile && uploadFile === unplayable ? uploadCopy : uploadFile;
   const bunnySourceRef = useRef(bunnySource);
   useEffect(() => {
     bunnySourceRef.current = bunnySource;
@@ -181,7 +193,7 @@ export function useVideoPlayer({
   const loopEnabledRef = useRef(false);
 
   useEffect(() => {
-    setLoopPreference({ videoId, enabled: readStoredLoopPreference(videoId) });
+    if (videoId) setLoopPreference({ videoId, enabled: readStoredLoopPreference(videoId) });
   }, [videoId]);
 
   // Keep native looping and the long-lived YouTube callback current without rebuilding
@@ -195,7 +207,7 @@ export function useVideoPlayer({
     if (playbackLocked || loopDisabled) return;
     const enabled = !isLoopEnabled;
     setLoopPreference({ videoId, enabled });
-    writeStoredLoopPreference(videoId, enabled);
+    if (videoId) writeStoredLoopPreference(videoId, enabled);
   }, [isLoopEnabled, loopDisabled, playbackLocked, videoId]);
   const [isMuted, setIsMuted] = useState(false);
   const [isFrameMode, setIsFrameMode] = useState(false);
@@ -401,10 +413,11 @@ export function useVideoPlayer({
     if (!activeProviderId) return;
     const isYoutube = activeProviderId === 'youtube';
     const isBunny = activeProviderId === 'bunny';
-    const isR2 = activeProviderId === 'r2';
+    const isLocal = activeProviderId === 'local' && !!uploadFile;
+    const isFileSource = activeProviderId === 'r2' || isLocal;
 
     if (isYoutube && !isApiLoaded) return;
-    if (!isYoutube && !isBunny && !isR2) return;
+    if (!isYoutube && !isBunny && !isFileSource) return;
 
     const currentVersionKey = `${activeProviderId ?? 'none'}:${activeVersionId ?? 'none'}`;
     const versionChanged = previousVersionKeyRef.current !== currentVersionKey;
@@ -1120,12 +1133,27 @@ export function useVideoPlayer({
             videoEl.load();
           },
         };
-      } else if (isR2) {
+      } else if (isFileSource) {
         const videoEl = videoRef.current;
         if (!videoEl) return;
 
         let cachedDuration = 0;
         let destroyed = false;
+        const blob = isLocal && localSource ? localVideoUrl(localSource) : undefined;
+        if (isLocal && !blob) {
+          setBunnyPlaybackState('error');
+          setUnplayable(uploadFile);
+          return;
+        }
+        const rememberPosition = () => {
+          if (
+            isLocal &&
+            videoEl.readyState >= 1 &&
+            videoEl.videoWidth &&
+            !readReview(uploadFile)?.saving
+          )
+            updateReview(uploadFile, { time: videoEl.currentTime });
+        };
 
         const syncDuration = () => {
           if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
@@ -1150,6 +1178,14 @@ export function useVideoPlayer({
 
         const onLoadedMetadata = () => {
           if (destroyed) return;
+          if (isLocal) {
+            if (!videoEl.videoWidth || !videoEl.videoHeight) {
+              onVideoError();
+              return;
+            }
+            const time = readReview(uploadFile)?.time;
+            if (time && time < videoEl.duration) videoEl.currentTime = time;
+          }
           setBunnyPlaybackState('none');
           if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
             setIsBunnyPortraitSource(videoEl.videoHeight > videoEl.videoWidth);
@@ -1181,6 +1217,7 @@ export function useVideoPlayer({
         };
 
         const onTimeUpdate = () => {
+          rememberPosition();
           if (!isDraggingRef.current) {
             setCurrentTime(videoEl.currentTime || 0);
           }
@@ -1189,6 +1226,12 @@ export function useVideoPlayer({
 
         const onVideoError = () => {
           if (destroyed) return;
+          if (isLocal) {
+            setIsReady(false);
+            setIsPlaying(false);
+            stopBunnyFrameTracking();
+            setUnplayable(uploadFile);
+          }
           setBunnyPlaybackState('error');
         };
 
@@ -1203,7 +1246,7 @@ export function useVideoPlayer({
           embedUrl.startsWith('/') && typeof window !== 'undefined'
             ? `${window.location.origin}${embedUrl}`
             : embedUrl;
-        videoEl.src = playbackSrc;
+        videoEl.src = blob ?? playbackSrc;
         videoEl.load();
 
         playerRef.current = {
@@ -1235,6 +1278,7 @@ export function useVideoPlayer({
           },
           destroy: () => {
             destroyed = true;
+            if (blob) URL.revokeObjectURL(blob);
             stopBunnyFrameTracking();
             videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
             videoEl.removeEventListener('play', onPlay);
@@ -1256,7 +1300,7 @@ export function useVideoPlayer({
         } else {
           window.onYouTubeIframeAPIReady = initPlayer;
         }
-      } else if (isBunny || isR2) {
+      } else if (isBunny || isFileSource) {
         initPlayer();
       }
     }, 100);
@@ -1288,6 +1332,8 @@ export function useVideoPlayer({
     activeProviderId,
     activeVersionId,
     embedUrl,
+    uploadFile,
+    localSource,
     isApiLoaded,
     canInitializePlayer,
     formatBunnyQualityLabel,
@@ -1596,9 +1642,10 @@ export function useVideoPlayer({
   useEffect(() => {
     if (activeProviderId === 'r2-image') return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-slot="dialog-content"]')) {
-        return;
-      }
+      const dialogs = document.querySelectorAll('[data-slot="dialog-content"]');
+      if (activeProviderId === 'local') {
+        if (!dialogs[dialogs.length - 1]?.contains(videoRef.current)) return;
+      } else if (dialogs.length) return;
 
       if (isTypingTarget(e.target as HTMLElement)) {
         return;
@@ -1686,6 +1733,7 @@ export function useVideoPlayer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeProviderId,
+    videoRef,
     isPlaying,
     currentTime,
     duration,

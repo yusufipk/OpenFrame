@@ -254,7 +254,9 @@ export const PlayerCore = memo(function PlayerCore({
         onMouseLeave={handleVideoMouseLeave}
       >
         <div className={cn('relative w-full h-full', isFullscreenMode && 'absolute inset-0')}>
-          {activeProviderId === 'bunny' || activeProviderId === 'r2' ? (
+          {activeProviderId === 'bunny' ||
+          activeProviderId === 'r2' ||
+          activeProviderId === 'local' ? (
             <div
               ref={bunnyViewportRef}
               className="absolute inset-0 flex items-center justify-center bg-black"
@@ -271,6 +273,7 @@ export const PlayerCore = memo(function PlayerCore({
                 }
               >
                 <video
+                  aria-label={activeProviderId === 'local' ? 'Local preview' : undefined}
                   key={activeVersionId}
                   ref={videoRef}
                   className="w-full h-full object-contain border-0 bg-black"
@@ -363,9 +366,11 @@ export const PlayerCore = memo(function PlayerCore({
                   Unable To Load Video
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {activeProviderId === 'r2'
-                    ? 'This video file could not be loaded. Try refreshing the page or re-uploading the version.'
-                    : 'The Bunny stream is unavailable right now. Please refresh this page in a moment.'}
+                  {activeProviderId === 'local'
+                    ? 'This browser can’t play the local file.'
+                    : activeProviderId === 'r2'
+                      ? 'This video file could not be loaded. Try refreshing the page or re-uploading the version.'
+                      : 'The Bunny stream is unavailable right now. Please refresh this page in a moment.'}
                 </p>
               </div>
             </div>
@@ -567,7 +572,7 @@ export const PlayerCore = memo(function PlayerCore({
               </DropdownMenu>
             )}
 
-            {activeProviderId && activeProviderId !== 'direct' && (
+            {activeProviderId && activeProviderId !== 'local' && activeProviderId !== 'direct' && (
               <SubtitleControls
                 subtitles={subtitleTracks}
                 activeSubtitleLanguage={activeSubtitleLanguage}

@@ -1,5 +1,6 @@
 'use client';
 
+import { sendReviewFrames } from '@/lib/client/review-copy-frames';
 import { toast } from 'sonner';
 import { REVIEW_MIN_BYTES, REVIEW_MAX_BYTES, REVIEW_JOB_MS } from '@/lib/review-copy';
 
@@ -56,7 +57,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
           action: { label: 'Stop', onClick: cancel },
         });
       else
-        toast(next.status === 'done' ? '720p preview uploaded' : '720p preview unavailable', {
+        toast(next.label, {
           id: toastId,
           duration: 4000,
           action: undefined,
@@ -70,9 +71,8 @@ export function offerReviewCopy(file: File, grant: Grant) {
     show(result);
   };
   const cancel = () => stop();
-  const failed = () => {
-    if (!controller.signal.aborted)
-      stop({ status: 'failed', label: 'Preview unavailable. Original upload continues.' });
+  const failed = (label = '720p conversion failed on this device.') => {
+    if (!controller.signal.aborted) stop({ status: 'failed', label });
   };
   const working = (label: string) => show({ status: 'working', label, action: cancel });
   const upload = async (blob: Blob) => {
@@ -112,15 +112,37 @@ export function offerReviewCopy(file: File, grant: Grant) {
     working('Creating 720p preview');
     try {
       worker = new Worker(new URL('./review-copy.worker.ts', import.meta.url), { type: 'module' });
-      timer = setTimeout(failed, REVIEW_JOB_MS);
-      worker.onerror = failed;
+      timer = setTimeout(() => failed('720p preview timed out after 30 minutes.'), REVIEW_JOB_MS);
+      worker.onerror = () => failed();
+      const activeWorker = worker;
+      let usingFrames = false;
       worker.onmessage = ({ data }) => {
         if (controller.signal.aborted) return;
+        if (data.nextFrame) return;
+        if (data.software) {
+          usingFrames = false;
+          working('Creating 720p preview with software decoding');
+          return;
+        }
+        if (data.readFrames) {
+          usingFrames = true;
+          working('Creating 720p preview · Keep this tab visible');
+          sendReviewFrames(file, activeWorker, controller.signal);
+          return;
+        }
         if (data.blob instanceof Blob) {
           worker?.terminate();
-          void upload(data.blob).catch(failed);
+          void upload(data.blob).catch(() => failed('Could not upload the 720p preview.'));
         } else if (typeof data.percent === 'number')
-          working('Creating 720p preview · ' + data.percent + '%');
+          working(
+            'Creating 720p preview · ' +
+              data.percent +
+              '%' +
+              (usingFrames ? ' · Keep this tab visible' : '')
+          );
+        else if (data.code === 'codec') failed('This browser cannot convert this file to 720p.');
+        else if (data.code === 'size') failed('The 720p preview exceeds the size limit.');
+        else if (data.code === 'frames') failed('Playback skipped frames during 720p conversion.');
         else failed();
       };
       worker.postMessage(file);

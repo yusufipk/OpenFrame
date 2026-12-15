@@ -204,10 +204,11 @@ export function useVideoAssets({
   }, [hasMoreAssets, nextAssetsOffset, videoId]);
 
   useEffect(() => {
-    void fetchAssets({ useEtag: true });
-  }, [fetchAssets]);
+    if (videoId) void fetchAssets({ useEtag: true });
+  }, [fetchAssets, videoId]);
 
   useEffect(() => {
+    if (!videoId) return;
     let intervalId: ReturnType<typeof setInterval> | null = null;
     let isPageVisible = true;
 
@@ -226,7 +227,7 @@ export function useVideoAssets({
       if (intervalId) clearInterval(intervalId);
       document.removeEventListener('visibilitychange', handleVisibilityChange);
     };
-  }, [fetchAssets, isLoadingMoreAssets]);
+  }, [fetchAssets, isLoadingMoreAssets, videoId]);
 
   const createAsset = useCallback(
     async (payload: CreateAssetPayload): Promise<VideoAsset | null> => {

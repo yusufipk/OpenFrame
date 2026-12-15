@@ -63,6 +63,7 @@ import type {
 } from '@/components/video-page/types';
 
 interface CommentsPaneProps {
+  uploading?: boolean;
   isImage?: boolean;
   showComments: boolean;
   comments: Comment[];
@@ -170,6 +171,7 @@ function voiceNoteFileName(
 }
 
 export const CommentsPane = memo(function CommentsPane({
+  uploading = false,
   isImage = false,
   showComments,
   comments,
@@ -300,12 +302,12 @@ export const CommentsPane = memo(function CommentsPane({
           !showComments && 'hidden'
         )}
         onDragOver={(e) => {
-          if (activePane !== 'comments') return;
+          if (uploading || activePane !== 'comments') return;
           e.preventDefault();
           setIsPaneDraggingOver(true);
         }}
         onDragEnter={(e) => {
-          if (activePane !== 'comments') return;
+          if (uploading || activePane !== 'comments') return;
           e.preventDefault();
           setIsPaneDraggingOver(true);
         }}
@@ -314,7 +316,7 @@ export const CommentsPane = memo(function CommentsPane({
         }}
         onDrop={(e) => {
           setIsPaneDraggingOver(false);
-          if (activePane !== 'comments') return;
+          if (uploading || activePane !== 'comments') return;
           handleDrop(
             e,
             editingCommentId !== null ? 'edit' : replyingTo !== null ? 'reply' : 'comment'
@@ -341,23 +343,25 @@ export const CommentsPane = memo(function CommentsPane({
                   {comments.length}
                 </Badge>
               </Button>
-              <Button
-                variant={activePane === 'assets' ? 'default' : 'ghost'}
-                size="sm"
-                className="h-8 shrink-0"
-                onClick={() => setActivePane('assets')}
-              >
-                <FolderOpen className="h-4 w-4 sm:mr-1" />
-                {/* Icon only on a phone, so the filters fit on the same row as the tabs. */}
-                <span className="sr-only sm:not-sr-only">Assets</span>
-                <Badge variant="secondary" className="ml-2">
-                  {assets.length}
-                </Badge>
-              </Button>
+              {!uploading && (
+                <Button
+                  variant={activePane === 'assets' ? 'default' : 'ghost'}
+                  size="sm"
+                  className="h-8 shrink-0"
+                  onClick={() => setActivePane('assets')}
+                >
+                  <FolderOpen className="h-4 w-4 sm:mr-1" />
+                  {/* Icon only on a phone, so the filters fit on the same row as the tabs. */}
+                  <span className="sr-only sm:not-sr-only">Assets</span>
+                  <Badge variant="secondary" className="ml-2">
+                    {assets.length}
+                  </Badge>
+                </Button>
+              )}
             </div>
           </div>
 
-          {activePane === 'comments' && (
+          {!uploading && activePane === 'comments' && (
             <div className="ml-auto flex items-center justify-end gap-2">
               {showEditorPlugins &&
                 editorPluginOptions.map(({ id, app, Icon }) => (
@@ -533,7 +537,11 @@ export const CommentsPane = memo(function CommentsPane({
               <div className="text-center py-8 text-muted-foreground">
                 <MessageSquare className="h-8 w-8 mx-auto mb-2 opacity-50" />
                 <p>No comments yet</p>
-                <p className="text-sm">Be the first to leave feedback!</p>
+                <p className="text-sm">
+                  {uploading
+                    ? 'Comments will be posted when the upload finishes.'
+                    : 'Be the first to leave feedback!'}
+                </p>
               </div>
             ) : (
               sortedComments.map((comment) => {
@@ -607,21 +615,28 @@ export const CommentsPane = memo(function CommentsPane({
                         {canManageComment && (
                           <DropdownMenu>
                             <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon" className="h-6 w-6">
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                aria-label="Comment actions"
+                                className="h-6 w-6"
+                              >
                                 <MoreVertical className="h-4 w-4" />
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              <DropdownMenuItem
-                                onClick={() => {
-                                  clearReplyRangeSelection();
-                                  setReplyingTo(comment.id);
-                                  setReplyText('');
-                                }}
-                              >
-                                <Reply className="h-4 w-4 mr-2" />
-                                Reply
-                              </DropdownMenuItem>
+                              {!uploading && (
+                                <DropdownMenuItem
+                                  onClick={() => {
+                                    clearReplyRangeSelection();
+                                    setReplyingTo(comment.id);
+                                    setReplyText('');
+                                  }}
+                                >
+                                  <Reply className="h-4 w-4 mr-2" />
+                                  Reply
+                                </DropdownMenuItem>
+                              )}
                               {canEditComment && (
                                 <DropdownMenuItem onClick={() => startEditingComment(comment)}>
                                   <Pencil className="h-4 w-4 mr-2" />
@@ -885,7 +900,9 @@ export const CommentsPane = memo(function CommentsPane({
 
                     <div className="flex items-center justify-between">
                       <p className="text-xs text-muted-foreground">
-                        {new Date(comment.createdAt).toLocaleDateString()}
+                        {uploading
+                          ? 'Pending upload'
+                          : new Date(comment.createdAt).toLocaleDateString()}
                       </p>
                       {comment.annotationData && (
                         <span className="text-[10px] font-medium px-2 py-0.5 rounded-full bg-violet-500 text-white shrink-0 flex items-center gap-1">
@@ -1426,7 +1443,7 @@ export const CommentsPane = memo(function CommentsPane({
                       </div>
                     )}
 
-                    {!isReplying && !isEditing && (
+                    {!uploading && !isReplying && !isEditing && (
                       <button
                         onClick={() => {
                           clearReplyRangeSelection();

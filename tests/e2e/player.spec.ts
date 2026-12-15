@@ -51,9 +51,9 @@ async function uploadAndOpen(page: Page, projectId: string, title: string): Prom
   await page.getByLabel('Title').fill(title);
   await page.getByRole('button', { name: 'Add Video', exact: true }).click();
 
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}$`), { timeout: 90_000 });
-  await page.getByRole('heading', { name: title, level: 3 }).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/videos/[^/]+$`));
+  await expect(page).toHaveURL(new RegExp(`/projects/${projectId}/videos/(?!new$)[^/]+$`), {
+    timeout: 90000,
+  });
 }
 
 /** Waits until the media element has read its metadata, then checks it is ours. */
