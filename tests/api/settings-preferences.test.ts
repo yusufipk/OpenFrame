@@ -102,7 +102,7 @@ describe('PATCH /api/settings/preferences', () => {
   // A string "false" is truthy; accepting it would silently leave the check off or on
   // depending on how it was coerced.
   // The row starts off, so a coercion that lands on true also shows up in the row.
-  it('rejects a non-boolean value and leaves the row unchanged', async () => {
+  it('rejects invalid or retired preferences and leaves the row unchanged', async () => {
     const user = await createUser();
     await db.user.update({
       where: { id: user.id },
@@ -114,6 +114,7 @@ describe('PATCH /api/settings/preferences', () => {
       { requireProjectDeleteNameConfirmation: 'false' },
       { requireProjectDeleteNameConfirmation: 'true' },
       { requireProjectDeleteNameConfirmation: 1 },
+      { askForReviewCopy: false },
       {},
       null,
     ]) {

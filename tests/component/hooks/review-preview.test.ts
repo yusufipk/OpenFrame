@@ -88,13 +88,21 @@ describe('review preview', () => {
   });
 
   const source = 'https://test.example/original';
-  it('uses the local file and waits for Bunny if the browser rejects it', () => {
+  it('uses the local file and waits for Bunny if the browser rejects it', async () => {
     rememberLocalReview('v1', 'user1', file);
     const video = open('v1', source);
     expect(video.src).toBe('blob:' + window.location.origin + '/local');
+    await vi.advanceTimersByTimeAsync(0);
     video.dispatchEvent(new Event('error'));
     expect(video.getAttribute('src')).toBeNull();
     expect(revoke).toHaveBeenCalledOnce();
+    expect(onSource).toHaveBeenLastCalledWith(null);
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
+    expect(onReady).not.toHaveBeenCalled();
+    ready = true;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(video.getAttribute('src')).toBeNull();
   });
   it.each([true, false])('only opens the remote original with download access %s', (allowed) => {
     const video = open('v2', allowed ? source : undefined);

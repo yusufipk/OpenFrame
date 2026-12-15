@@ -97,6 +97,7 @@ describe('POST /api/projects/[projectId]/videos/bunny-init', () => {
     );
     expect(legacy.status).toBe(400);
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await db.uploadReservation.count({ where: { billedUserId: owner.id } })).toBe(1);
   });
 
   it('refuses an init that does not say how big the upload is', async () => {

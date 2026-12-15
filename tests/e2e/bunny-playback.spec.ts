@@ -286,6 +286,7 @@ test('a missing playlist opens a huge original and switches at the same playhead
     const response = await route.fetch();
     const payload = await response.json();
     payload.data.previewUrl = legacyCopy;
+    payload.data.previewPending = true;
     grants++;
     await route.fulfill({ response, json: payload });
   });
