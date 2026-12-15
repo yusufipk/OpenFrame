@@ -155,7 +155,11 @@ export function useCommentActions({
         validateAnnotationStrokes(JSON.parse(drawing))?.length
       )
         return true;
-      toast.error('Simplify the drawing before adding this comment.');
+      toast.error(
+        bytes + drawing.length > MAX_UPLOAD_DRAWING_BYTES
+          ? 'This upload has reached its 2 MB drawing limit.'
+          : 'Simplify the drawing before adding this comment.'
+      );
       return false;
     },
     [uploadFile]
@@ -373,8 +377,15 @@ export function useCommentActions({
           effectiveStrokes = canvasStrokes;
         }
       }
-      if (!voiceData && imageFiles.length === 0 && !commentText.trim() && !effectiveStrokes?.length)
+      if (
+        !voiceData &&
+        imageFiles.length === 0 &&
+        !commentText.trim() &&
+        !effectiveStrokes?.length
+      ) {
+        if (isAnnotating) toast.error('Draw on the video or add a comment first.');
         return;
+      }
 
       const tempId = `temp-${Date.now()}`;
       const commentTimestamp = isImage

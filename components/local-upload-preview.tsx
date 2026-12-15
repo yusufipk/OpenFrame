@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Dialog } from 'radix-ui';
 import { ArrowLeft, Check, Film, Loader2, MonitorPlay } from 'lucide-react';
 import { toast } from 'sonner';
@@ -48,7 +48,7 @@ export function LocalUploadPreview({
   const [open, setOpen] = useState(true);
   const [confirmBack, setConfirmBack] = useState(false);
   useEffect(() => (file ? beginUnloadGuard() : undefined), [file]);
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!file) return;
     const comments = resumeAttachments(file, readReview(file)?.comments ?? []);
     if (comments) updateReview(file, { comments });

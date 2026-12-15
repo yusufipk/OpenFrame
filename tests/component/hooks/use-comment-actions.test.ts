@@ -1417,3 +1417,19 @@ it('resumes only the throttled reply at reset and reuses the original submission
     vi.useRealTimers();
   }
 });
+
+it('rejects empty or invalid upload drawings before the video can be saved with them', async () => {
+  const file = new File(['video'], 'clip.mov');
+  const base = { uploadFile: file, uploadReady: true, activeVersionId: null, isAnnotating: true };
+  const harness = renderActions(base);
+  await act(async () => harness.result.current.actions.handleAddComment());
+  expect(toastError).toHaveBeenCalledWith('Draw on the video or add a comment first.');
+  harness.rerender({
+    ...base,
+    annotationStrokes: [{ points: [{ x: 0, y: 0 }], width: 30, color: '#234567' }],
+  });
+  await act(async () => harness.result.current.actions.handleAddComment());
+  expect(toastError).toHaveBeenCalledWith('Simplify the drawing before adding this comment.');
+  expect(freezeReview(file)).toBeUndefined();
+  expect(fetchMock).not.toHaveBeenCalled();
+});
