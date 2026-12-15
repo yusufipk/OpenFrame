@@ -303,7 +303,9 @@ describe('local Bunny upload handoff', () => {
       'fetch',
       vi.fn(async () => new Response('', { status: 404 }))
     );
-    onTestFinished(() => vi.unstubAllGlobals());
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
     let copy: string | undefined;
     const refresh = vi.fn(async () => {
       copy = 'https://storage.test/preview.mp4';
