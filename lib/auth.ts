@@ -58,6 +58,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           name: user.name,
           email: user.email,
           image: user.image,
+          sessionVersion: user.sessionVersion,
         };
       },
     }),
@@ -142,6 +143,15 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
         token.sub = user.id;
         token.name = user.name;
         token.email = user.email; // explicitly ensure email is in the token
+        // Use the version read alongside the password, even if it changed during bcrypt.
+        token.sessionVersion = user.sessionVersion ?? 0;
+      } else if (token.sub) {
+        const account = await db.user.findUnique({
+          where: { id: token.sub },
+          select: { sessionVersion: true },
+        });
+        // Sessions issued before versioning remain valid until the first change.
+        if (!account || account.sessionVersion !== (token.sessionVersion ?? 0)) return null;
       }
 
       // Check if user is admin based on emails list on EVERY request to ensure env changes are picked up

@@ -153,6 +153,12 @@ function LoginFormInner({ googleEnabled, githubEnabled }: LoginFormInnerProps) {
           </div>
         )}
 
+        {searchParams.get('passwordChanged') === 'true' && !error && (
+          <div role="status" className="p-3 rounded-md bg-green-500/10 text-green-600 text-sm mb-4">
+            Password changed. Sign in again.
+          </div>
+        )}
+
         {showVerifiedSuccess && (
           <div className="p-3 rounded-md bg-green-500/10 text-green-600 text-sm mb-4">
             Email verified successfully! You can now sign in.

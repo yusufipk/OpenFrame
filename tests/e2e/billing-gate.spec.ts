@@ -25,6 +25,7 @@ test('a user whose trial has ended is pushed to settings and cannot open a proje
   await expect(page).toHaveURL(/\/settings$/);
   await expect(page.getByRole('heading', { name: 'Settings', level: 1 })).toBeVisible();
   await expect(page.getByText('Manage your billing access')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Change password' })).toBeEnabled();
   await expect(page.getByText('Billing access has ended.')).toBeVisible();
 
   // The trial was consumed, so the offer is a plan rather than a new trial.
