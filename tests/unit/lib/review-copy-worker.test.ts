@@ -1,6 +1,10 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 const add = vi.fn();
+const videoEncoder = vi.fn(async (_codec: string) => true);
+const audioEncoder = vi.fn(async (_codec: string) => true);
+const canvasOptions = vi.fn();
+const options = vi.fn();
 const finalize = vi.fn();
 const register = vi.fn();
 const dispose = vi.fn();
@@ -19,6 +23,9 @@ const cancel = vi.fn();
 vi.mock('mediabunny', () => ({
   ALL_FORMATS: [],
   CanvasSource: class {
+    constructor(_: unknown, config: unknown) {
+      canvasOptions(config);
+    }
     add = add;
   },
   EncodedPacketSink: class {
@@ -44,7 +51,8 @@ vi.mock('mediabunny', () => ({
     dispose = dispose;
   },
   BlobSource: class {},
-  canEncodeVideo: async () => true,
+  canEncodeVideo: videoEncoder,
+  canEncodeAudio: audioEncoder,
   Mp4OutputFormat: class {},
   AppendOnlyStreamTarget: class {
     constructor(readonly stream: WritableStream) {}
@@ -61,19 +69,23 @@ vi.mock('mediabunny', () => ({
     constructor(readonly options: { target: { stream: WritableStream } }) {}
   },
   Conversion: {
-    init: async ({ output }: { output: { options: { target: { stream: WritableStream } } } }) => ({
-      state: 'executing',
-      isValid: true,
-      utilizedTracks: [video],
-      cancel,
-      onProgress: (fraction: number) => void fraction,
-      async execute() {
-        vi.advanceTimersByTime(21000);
-        this.onProgress(0.003);
-        await output.options.target.stream.getWriter().write(new Uint8Array([1, 2, 3]));
-        this.onProgress(1);
-      },
-    }),
+    init: async (config: { output: { options: { target: { stream: WritableStream } } } }) => {
+      options(config);
+      const { output } = config;
+      return {
+        state: 'executing',
+        isValid: true,
+        utilizedTracks: [video, getAudio()],
+        cancel,
+        onProgress: (fraction: number) => void fraction,
+        async execute() {
+          vi.advanceTimersByTime(21000);
+          this.onProgress(0.003);
+          await output.options.target.stream.getWriter().write(new Uint8Array([1, 2, 3]));
+          this.onProgress(1);
+        },
+      };
+    },
   },
 }));
 it('the encoder does not cancel a long conversion based on its first 20 seconds', async () => {
@@ -100,6 +112,8 @@ afterEach(() => {
   vi.useRealTimers();
   vi.clearAllMocks();
   getAudio.mockReset();
+  videoEncoder.mockReset();
+  audioEncoder.mockReset();
 });
 
 async function nativeJob() {
@@ -194,4 +208,46 @@ it('retries if the final still was skipped just after the preceding frame', asyn
   );
   expect(register).toHaveBeenCalledOnce();
   expect(finalize).not.toHaveBeenCalled();
+});
+
+it('uses VP9 with copied AAC on the native HEVC path when AVC cannot encode', async () => {
+  videoEncoder.mockImplementation(async (codec) => codec === 'vp9');
+  audioEncoder.mockResolvedValue(false);
+  getAudio.mockReturnValue({
+    getCodec: async () => 'aac',
+    computePacketStats: async () => ({ averageBitrate: 128000 }),
+    getDecoderConfig: async () => ({ codec: 'aac' }),
+  });
+  const { scope, send } = await nativeJob();
+  expect(canvasOptions).toHaveBeenCalledWith(expect.objectContaining({ codec: 'vp9' }));
+  expect(videoEncoder).toHaveBeenCalledWith('avc', { width: 1280, height: 720, bitrate: 2400000 });
+  expect(audioEncoder).not.toHaveBeenCalled();
+  send(1120960000);
+  await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledWith({ nextFrame: true }));
+  scope.onmessage({ data: { end: true } });
+  await vi.waitFor(() =>
+    expect(scope.postMessage).toHaveBeenCalledWith({ blob: expect.any(Blob) })
+  );
+  expect(addAudio).toHaveBeenCalledTimes(2);
+});
+
+it('keeps sound with Opus and uses VP9 when both preferred encoders are missing', async () => {
+  vi.resetModules();
+  vi.useFakeTimers();
+  videoEncoder.mockImplementation(async (codec) => codec === 'vp9');
+  audioEncoder.mockImplementation(async (codec) => codec === 'opus');
+  getAudio.mockReturnValue({ getCodec: async () => 'pcm-s16' });
+  const scope = { postMessage: vi.fn(), onmessage: vi.fn() };
+  vi.stubGlobal('self', scope);
+  await import('@/lib/client/review-copy.worker');
+  scope.onmessage({ data: new File(['movie'], 'movie.mov') });
+  await vi.waitFor(() =>
+    expect(scope.postMessage).toHaveBeenCalledWith({ blob: expect.any(Blob) })
+  );
+  expect(options).toHaveBeenCalledWith(
+    expect.objectContaining({
+      video: expect.objectContaining({ codec: 'vp9' }),
+      audio: expect.objectContaining({ codec: 'opus', bitrate: 128000 }),
+    })
+  );
 });

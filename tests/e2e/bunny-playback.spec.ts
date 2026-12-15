@@ -687,69 +687,95 @@ test('a refused Original falls back without blaming the browser', async ({
   await expect(page.getByText("This browser can't play the original file")).toHaveCount(0);
 });
 
-test('a matching local cut survives reload until Bunny is ready', async ({
-  page,
-  seed,
-  seededUser,
-}) => {
-  const seeded = await seed.bunnyVersion(seededUser, { duration: 30 });
-  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'long');
-  let ready = false;
-  let samples = 0;
-  await page.route('**/playlist.m3u8*', async (route) => {
-    if (ready) return route.fallback();
-    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
-  });
-  await page.route('**/original', async (route) => {
-    const range = route
-      .request()
-      .headers()
-      .range?.match(/^bytes=(\d+)-(\d+)$/);
-    if (!range || Number(range[2]) - Number(range[1]) !== 16383) return route.fallback();
-    samples++;
-    const start = Number(range[1]);
-    const end = Number(range[2]);
-    const body = LONG_ORIGINAL.subarray(start, end + 1);
-    await route.fulfill({
-      status: 206,
-      contentType: 'video/mp4',
-      headers: {
-        'access-control-allow-origin': '*',
-        'content-length': String(body.length),
-        'content-range': `bytes ${start}-${end}/${LONG_ORIGINAL.length}`,
-      },
-      body,
-    });
-  });
-  await openVideo(page, seeded.project.id, seeded.videoId);
-  await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
-  const picker = page.getByLabel('Local original');
-  const wrong = Buffer.from(LONG_ORIGINAL);
-  wrong[wrong.length - 1] ^= 1;
-  await picker.setInputFiles({ name: 'other.mp4', mimeType: 'video/mp4', buffer: wrong });
-  await expect(page.getByText('Choose the original file for this version.')).toBeVisible();
-  await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
-  await qualityButton(page).click();
-  const chosen = page.waitForEvent('filechooser');
-  await page.getByRole('menuitem', { name: 'Open local file' }).click();
-  await (await chosen).setFiles(path.join(HLS_DIR, 'long-original.mp4'));
-  await expect(qualityButton(page)).toHaveText('Quality Local');
-  await expect.poll(() => videoSource(page)).toMatch(/^blob:/);
-  expect(samples).toBe(6);
-  const before = requests.length;
-  await page.reload();
-  await expect(qualityButton(page)).toHaveText('Quality Local');
-  await expect.poll(() => videoSource(page)).toMatch(/^blob:/);
-  await expect
-    .poll(() => page.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth))
-    .toBeGreaterThan(0);
-  await expect(picker).toHaveCount(0);
-  expect(requests.slice(before)).not.toContain('original');
-  ready = true;
-  await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
-  await expect
-    .poll(() => page.evaluate(() => sessionStorage.getItem('openframe:review-reload')))
-    .toBeNull();
-  await expect(qualityButton(page)).toHaveText('Quality Auto');
-  await expect(picker).toHaveCount(0);
-});
+for (const bridge of [false, true])
+  test(
+    'a matching local cut survives reload until Bunny is ready' +
+      (bridge ? ' without extended worker lifetime' : ''),
+    async ({ page, seed, seededUser }) => {
+      if (bridge)
+        await page.addInitScript(() => {
+          const Original = window.SharedWorker;
+          window.SharedWorker = class extends Original {
+            constructor(url: string | URL, config?: string | WorkerOptions) {
+              super(url, typeof config === 'string' ? config : { name: config?.name });
+            }
+          };
+        });
+      const seeded = await seed.bunnyVersion(seededUser, { duration: 30 });
+      const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'long');
+      let ready = false;
+      let samples = 0;
+      await page.route('**/playlist.m3u8*', async (route) => {
+        if (ready) return route.fallback();
+        await route.fulfill({
+          status: 404,
+          headers: { 'access-control-allow-origin': '*' },
+          body: '',
+        });
+      });
+      await page.route('**/original', async (route) => {
+        const range = route
+          .request()
+          .headers()
+          .range?.match(/^bytes=(\d+)-(\d+)$/);
+        if (!range || Number(range[2]) - Number(range[1]) !== 16383) return route.fallback();
+        samples++;
+        const start = Number(range[1]);
+        const end = Number(range[2]);
+        const body = LONG_ORIGINAL.subarray(start, end + 1);
+        await route.fulfill({
+          status: 206,
+          contentType: 'video/mp4',
+          headers: {
+            'access-control-allow-origin': '*',
+            'content-length': String(body.length),
+            'content-range': `bytes ${start}-${end}/${LONG_ORIGINAL.length}`,
+          },
+          body,
+        });
+      });
+      await openVideo(page, seeded.project.id, seeded.videoId);
+      await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
+      const picker = page.getByLabel('Local original');
+      const wrong = Buffer.from(LONG_ORIGINAL);
+      wrong[wrong.length - 1] ^= 1;
+      await picker.setInputFiles({ name: 'other.mp4', mimeType: 'video/mp4', buffer: wrong });
+      await expect(page.getByText('Choose the original file for this version.')).toBeVisible();
+      await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
+      await qualityButton(page).click();
+      const chosen = page.waitForEvent('filechooser');
+      await page.getByRole('menuitem', { name: 'Open local file' }).click();
+      await (await chosen).setFiles(path.join(HLS_DIR, 'long-original.mp4'));
+      await expect(qualityButton(page)).toHaveText('Quality Local');
+      await expect.poll(() => videoSource(page)).toMatch(/^blob:/);
+      expect(samples).toBe(6);
+      if (bridge) {
+        await expect
+          .poll(() =>
+            page.evaluate(
+              async () =>
+                (await navigator.serviceWorker.getRegistration('/review-reload/'))?.active?.state
+            )
+          )
+          .toBe('activated');
+        await page.reload();
+        await expect(qualityButton(page)).toHaveText('Quality Local');
+      }
+      const before = requests.length;
+      await page.reload();
+      await expect(qualityButton(page)).toHaveText('Quality Local');
+      await expect.poll(() => videoSource(page)).toMatch(/^blob:/);
+      await expect
+        .poll(() => page.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth))
+        .toBeGreaterThan(0);
+      await expect(picker).toHaveCount(0);
+      expect(requests.slice(before)).not.toContain('original');
+      ready = true;
+      await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
+      await expect
+        .poll(() => page.evaluate(() => sessionStorage.getItem('openframe:review-reload')))
+        .toBeNull();
+      await expect(qualityButton(page)).toHaveText('Quality Auto');
+      await expect(picker).toHaveCount(0);
+    }
+  );

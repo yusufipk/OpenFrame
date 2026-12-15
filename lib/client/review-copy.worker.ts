@@ -24,8 +24,6 @@ async function convert(file: File, software = false): Promise<void> {
     if (!video) throw new Error('No input video');
     const seconds = (await input.getDurationFromMetadata()) || (await input.computeDuration());
     const copyAudio = audio && (await audio.getCodec()) === 'aac';
-    if (!(await canEncodeVideo('avc')) || (audio && !copyAudio && !(await canEncodeAudio('aac'))))
-      throw new Error('Unsupported output codec');
     const audioBits =
       copyAudio && audio
         ? (await audio.computePacketStats(128)).averageBitrate
@@ -53,6 +51,17 @@ async function convert(file: File, software = false): Promise<void> {
       height: Math.max(2, Math.round((height * scale) / 2) * 2),
       bitrate,
     };
+    // Test the actual output configuration. Some browsers decode AVC but only encode VP9.
+    let codec: 'avc' | 'vp9' = 'avc';
+    if (!(await canEncodeVideo(codec, size))) {
+      if (!(await canEncodeVideo('vp9', size))) throw new Error('No video encoder');
+      codec = 'vp9';
+    }
+    let audioCodec: 'aac' | 'opus' = 'aac';
+    if (audio && !copyAudio && !(await canEncodeAudio('aac', { bitrate: 128000 }))) {
+      if (!(await canEncodeAudio('opus', { bitrate: 128000 }))) throw new Error('No audio encoder');
+      audioCodec = 'opus';
+    }
     let previous = -1;
     function progress(fraction: number) {
       const percent = Math.min(100, Math.floor(fraction * 1000) / 10);
@@ -68,7 +77,7 @@ async function convert(file: File, software = false): Promise<void> {
     const needsHevcDecoder = (await video.getCodec()) === 'hevc' && !(await video.canDecode());
     if (!software && needsHevcDecoder && (!audio || copyAudio)) {
       try {
-        if (await encodeReviewFrames(output, video, audio, size, seconds, progress)) {
+        if (await encodeReviewFrames(output, video, audio, { ...size, codec }, seconds, progress)) {
           finish();
           return;
         }
@@ -94,14 +103,17 @@ async function convert(file: File, software = false): Promise<void> {
       tags: {},
       showWarnings: false,
       video: {
-        codec: 'avc',
+        codec,
         ...size,
         fit: 'contain',
         keyFrameInterval: 2,
         forceTranscode: true,
         hardwareAcceleration: 'no-preference',
       },
-      audio: { codec: 'aac', ...(copyAudio ? {} : { bitrate: 128000 }) },
+      audio: {
+        codec: audioCodec,
+        ...(copyAudio ? {} : { bitrate: 128000, numberOfChannels: 2, sampleRate: 48000 }),
+      },
     });
     if (
       !conversion.isValid ||
@@ -120,13 +132,24 @@ async function convert(file: File, software = false): Promise<void> {
 self.onmessage = ({ data }: MessageEvent<File>) => {
   void convert(data).catch((error: unknown) => {
     const reason = error instanceof Error ? error.message : '';
-    const code = reason.includes('size')
-      ? 'size'
-      : reason.includes('codec') || reason.includes('track') || reason.includes('Unsupported')
-        ? 'codec'
-        : reason.includes('frames')
-          ? 'frames'
-          : 'conversion';
+    const code =
+      reason === 'No video encoder'
+        ? 'video-encoder'
+        : reason === 'No audio encoder'
+          ? 'audio-encoder'
+          : reason === 'Unsupported input video' || reason === 'No input video'
+            ? 'input'
+            : reason === 'Missing preview track'
+              ? 'track'
+              : reason.includes('size')
+                ? 'size'
+                : reason.includes('codec') ||
+                    reason.includes('track') ||
+                    reason.includes('Unsupported')
+                  ? 'codec'
+                  : reason.includes('frames')
+                    ? 'frames'
+                    : 'conversion';
     self.postMessage({ failed: true, code });
   });
 };

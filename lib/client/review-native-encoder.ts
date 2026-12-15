@@ -15,7 +15,7 @@ export async function encodeReviewFrames(
   output: Output,
   video: InputVideoTrack,
   audio: InputAudioTrack | null,
-  size: { width: number; height: number; bitrate: number },
+  size: { width: number; height: number; bitrate: number; codec: 'avc' | 'vp9' },
   seconds: number,
   progress: (value: number) => void
 ) {
@@ -29,7 +29,7 @@ export async function encodeReviewFrames(
   const lastTime = last.timestamp;
   const lastDuration = Number.isFinite(last.duration) && last.duration > 0 ? last.duration : 0;
   const videoSource = new CanvasSource(canvas, {
-    codec: 'avc',
+    codec: size.codec,
     bitrate: size.bitrate,
     keyFrameInterval: 2,
   });
