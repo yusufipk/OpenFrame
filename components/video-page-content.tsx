@@ -453,6 +453,7 @@ export function VideoPageContent({
 
   const {
     isReady,
+    openLocalFile,
     youtubeModuleRevision,
     bunnyPlaybackState,
     currentTime,
@@ -491,6 +492,7 @@ export function VideoPageContent({
     handleTimelinePointerMove,
     toggleFullscreen,
   } = useVideoPlayer({
+    reviewOwner: mode === 'dashboard' ? currentUserId : null,
     uploadFile: upload?.file,
     uploadCopy: upload?.copy,
     videoId,
@@ -1251,6 +1253,7 @@ export function VideoPageContent({
                 onRetryPlayback={liveReview.retryPlayback}
               />
               <PlayerCore
+                openLocalFile={openLocalFile}
                 liveOverlay={
                   liveReview.isJoined && liveReview.snapshot ? (
                     <LiveReviewCanvas

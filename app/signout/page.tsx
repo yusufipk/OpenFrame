@@ -2,6 +2,7 @@
 
 import Link from 'next/link';
 import { useState } from 'react';
+import { clearLocalReviews } from '@/lib/client/local-review';
 import { signOut } from 'next-auth/react';
 import { LogOut } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -12,6 +13,7 @@ export default function SignOutPage() {
 
   const handleSignOut = async () => {
     setLoading(true);
+    clearLocalReviews();
     await signOut({ callbackUrl: '/login' });
   };
 

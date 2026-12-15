@@ -15,11 +15,14 @@ import {
   attachBunnyHls,
   isPendingBunnyStream,
 } from '@/components/video-page/hooks/bunny-stream-status';
+import { matchesOriginal } from '@/lib/client/review-reload';
 import { readReview, updateReview } from '@/lib/client/upload-review';
 import {
   forgetLocalReview,
   localReviewFile,
   localVideoUrl,
+  reconnectLocalReview,
+  rememberLocalReview,
   takeUploadTime,
 } from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
@@ -73,6 +76,7 @@ const SHORT_CLIP_ORIGINAL_MAX_SECONDS = 20;
 const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 
 interface UseVideoPlayerParams {
+  reviewOwner?: string | null;
   uploadFile?: File;
   uploadCopy?: File;
   /** The review video's ID, not the provider's media ID. */
@@ -120,6 +124,7 @@ interface UseVideoPlayerParams {
 }
 
 export function useVideoPlayer({
+  reviewOwner,
   uploadFile,
   uploadCopy,
   videoId,
@@ -1293,6 +1298,7 @@ export function useVideoPlayer({
       }
     };
 
+    const reconnect = new AbortController();
     const timeout = setTimeout(() => {
       if (isYoutube) {
         if (window.YT?.Player) {
@@ -1301,11 +1307,20 @@ export function useVideoPlayer({
           window.onYouTubeIframeAPIReady = initPlayer;
         }
       } else if (isBunny || isFileSource) {
-        initPlayer();
+        const waiting =
+          isBunny && activeVersionId && reviewOwner
+            ? reconnectLocalReview(activeVersionId, reviewOwner, reconnect.signal)
+            : undefined;
+        if (waiting)
+          void waiting.then(() => {
+            if (!reconnect.signal.aborted) initPlayer();
+          });
+        else initPlayer();
       }
     }, 100);
 
     return () => {
+      reconnect.abort();
       clearTimeout(timeout);
       if (isYoutube) {
         window.onYouTubeIframeAPIReady = undefined;
@@ -1332,6 +1347,7 @@ export function useVideoPlayer({
     activeProviderId,
     activeVersionId,
     embedUrl,
+    reviewOwner,
     uploadFile,
     localSource,
     isApiLoaded,
@@ -1760,6 +1776,54 @@ export function useVideoPlayer({
     [playbackLocked, playerRef]
   );
 
+  const localCheck = useRef<AbortController | null>(null);
+  const canOpenLocal = Boolean(
+    reviewOwner &&
+    activeProviderId === 'bunny' &&
+    activeVersionId &&
+    autoOriginalAllowed &&
+    embedUrl &&
+    !isLocalPreview &&
+    !playbackLocked &&
+    bunnyPlaybackState === 'processing'
+  );
+  useEffect(() => () => localCheck.current?.abort(), [activeVersionId, canOpenLocal, reviewOwner]);
+  const openLocalFile = useCallback(
+    async (file: File) => {
+      if (!canOpenLocal || !activeVersionId) return;
+      const base = bunnySourceRef.current?.getLatestBaseUrl();
+      if (!base) return;
+      localCheck.current?.abort();
+      const controller = new AbortController();
+      localCheck.current = controller;
+      try {
+        const match = await matchesOriginal(
+          file,
+          base + 'original',
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+        );
+        if (controller.signal.aborted) return;
+        if (!match) {
+          toast.error('Choose the original file for this version.');
+          return;
+        }
+        const player = videoRef.current;
+        bunnySourceSwitchResumeRef.current = {
+          time: player?.currentTime || 0,
+          wasPlaying: player?.paused === false,
+        };
+        rememberLocalReview(activeVersionId, file);
+        setOriginalPickedFor(null);
+        setBunnySourcePreference('auto');
+        setOriginalRetryNonce((n) => n + 1);
+      } catch {
+        if (!controller.signal.aborted)
+          toast.error('Could not verify this file against the original.');
+      }
+    },
+    [activeVersionId, canOpenLocal, videoRef]
+  );
+
   const handleQualityChange = useCallback(
     (level: number) => {
       const captureResumePoint = () => {
@@ -1976,6 +2040,7 @@ export function useVideoPlayer({
   }, [activeDragging, playbackLocked, timeFromClientX, endScrub]);
 
   return {
+    openLocalFile: canOpenLocal ? openLocalFile : undefined,
     isReady,
     youtubeModuleRevision,
     bunnyPlaybackState,
