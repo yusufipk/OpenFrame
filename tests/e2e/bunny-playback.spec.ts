@@ -99,7 +99,10 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
         });
         return;
       }
-      const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+      const range = route
+        .request()
+        .headers()
+        .range?.match(/^bytes=(\d+)-(\d*)$/);
       if (original === 'huge' && range) {
         const start = Number(range[1]);
         const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
