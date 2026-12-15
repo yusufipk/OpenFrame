@@ -1,4 +1,4 @@
-import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
+import { forgetLocalReview, localReviewFile, localVideoUrl } from '@/lib/client/local-review';
 import { versionPlaybackEndpoint } from './use-bunny-playback-source';
 import { parseMasterPlaylistLevels } from './quality-preference';
 
@@ -18,7 +18,7 @@ export function startReviewPreview({
   onReady: () => void;
 }) {
   const file = localReviewFile(versionId);
-  let url: string | undefined;
+  let url = file && localVideoUrl(file);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
   let checking = false;
@@ -88,13 +88,16 @@ export function startReviewPreview({
 
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
-  if (file) {
-    url = URL.createObjectURL(file);
+  if (url) {
     onLocal(true);
     video.src = url;
     video.load();
+    void probe();
+  } else {
+    // A readable master can still point at a missing rendition. Throttle
+    // reattachment even when the next playlist request would succeed.
+    timer = setTimeout(probe, 4000);
   }
-  void probe();
   void waitForNotification();
 
   return () => {

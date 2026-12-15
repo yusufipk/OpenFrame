@@ -1,3 +1,19 @@
+'use client';
+
+import {
+  getVideoExtensionFromFileName,
+  getVideoMimeFromExtension,
+} from '@/lib/video-upload-validation';
+
+// A file picker or a drop can supply any MIME type. A Blob slice shares the
+// file bytes but exposes only a known video type, even when opened separately.
+export function localVideoUrl(file: File): string | undefined {
+  const extension = getVideoExtensionFromFileName(file.name);
+  const type = extension && getVideoMimeFromExtension(extension);
+  if (!type) return;
+  return URL.createObjectURL(file.slice(0, file.size, type));
+}
+
 // File handles stay in this tab. Never persist the contents or a blob URL.
 const recent = new Map<string, { file: File; timer: ReturnType<typeof setTimeout> }>();
 

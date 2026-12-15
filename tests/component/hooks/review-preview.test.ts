@@ -1,6 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
-import { forgetLocalReview, localReviewFile, rememberLocalReview } from '@/lib/client/local-review';
+import {
+  forgetLocalReview,
+  localReviewFile,
+  localVideoUrl,
+  rememberLocalReview,
+} from '@/lib/client/local-review';
 
 describe('review preview', () => {
   const revoke = vi.fn();
@@ -54,6 +59,27 @@ describe('review preview', () => {
     });
     return video;
   }
+
+  it('only exposes video blobs with a type selected from a known extension', () => {
+    const create = vi.spyOn(URL, 'createObjectURL');
+    expect(localVideoUrl(new File(['abc'], 'page.html', { type: 'video/mp4' }))).toBeUndefined();
+    expect(create).not.toHaveBeenCalled();
+    localVideoUrl(new File(['abc'], 'cut.MP4', { type: 'text/html' }));
+    expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'video/mp4', size: 3 }));
+  });
+
+  it('backs off when the manifest exists but a rendition failed to load', async () => {
+    vi.mocked(fetch).mockImplementation(async (url) =>
+      url === manifest
+        ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+        : Response.json({ data: { listening: false, ready: false } })
+    );
+    open('v2');
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onReady).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(onReady).toHaveBeenCalledOnce();
+  });
 
   it('keeps the local source until the first playable rendition and releases the URL', async () => {
     rememberLocalReview('v1', file);

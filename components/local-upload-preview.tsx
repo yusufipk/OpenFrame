@@ -1,5 +1,6 @@
 'use client';
 
+import { localVideoUrl } from '@/lib/client/local-review';
 import { useEffect, useRef } from 'react';
 
 export function LocalUploadPreview({ file }: { file?: File | null }) {
@@ -7,8 +8,9 @@ export function LocalUploadPreview({ file }: { file?: File | null }) {
   useEffect(() => {
     const video = ref.current;
     if (!file || !video) return;
-    const url = URL.createObjectURL(file);
     video.hidden = true;
+    const url = localVideoUrl(file);
+    if (!url) return;
     video.src = url;
     return () => {
       video.removeAttribute('src');
