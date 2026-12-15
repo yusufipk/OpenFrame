@@ -1,3 +1,4 @@
+import { localReviewFile, forgetLocalReview } from '@/lib/client/local-review';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState } from 'react';
 import { act, renderHook, type RenderHookResult } from '@testing-library/react';
@@ -171,6 +172,7 @@ function makeFile(name = 'my clip.mp4') {
 }
 
 beforeEach(() => {
+  forgetLocalReview(createdVersion.id);
   tusUploads.length = 0;
   tusFailure = null;
   fetchMock = vi.fn((url: string) => {
@@ -454,7 +456,9 @@ describe('useVersionActions uploading a file to Bunny', () => {
   it('registers the version against the Bunny embed and leaves the thumbnail to the server', async () => {
     const harness = renderVersionActions({ directUploadsEnabled: true });
 
-    await createFromFile(harness);
+    const file = makeFile();
+    await createFromFile(harness, file);
+    expect(localReviewFile(createdVersion.id)).toBe(file);
 
     expect(bodyOf(callsTo(VERSIONS_URL, 'POST')[0])).toEqual({
       videoUrl: 'https://iframe.mediadelivery.net/embed/1234/bunny-vid',

@@ -1,4 +1,4 @@
-import { waitForBunny } from '@/lib/bunny-ready';
+import { waitForBunny, webhookConfig } from '@/lib/bunny-ready';
 import { NextRequest } from 'next/server';
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
@@ -63,7 +63,7 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     }
 
     if (request.nextUrl.searchParams.get('wait') === 'ready') {
-      const listening = Boolean(process.env.BUNNY_STREAM_READ_ONLY_KEY?.trim());
+      const listening = Boolean(webhookConfig());
       const ready = listening && (await waitForBunny(version.videoId, request.signal));
       return withCacheControl(successResponse({ listening, ready }), 'private, no-store');
     }

@@ -5,6 +5,7 @@ import { parseMasterPlaylistLevels } from './quality-preference';
 export function startReviewPreview({
   video,
   versionId,
+  retrying = false,
   playlist,
   refresh,
   onLocal,
@@ -12,6 +13,7 @@ export function startReviewPreview({
 }: {
   video: HTMLVideoElement;
   versionId: string;
+  retrying?: boolean;
   playlist: () => string;
   refresh: () => void;
   onLocal: (playing: boolean) => void;
@@ -66,7 +68,6 @@ export function startReviewPreview({
     checking = false;
     if (signal.aborted) return;
     if (available) {
-      forgetLocalReview(versionId);
       onReady();
       return;
     }
@@ -92,8 +93,9 @@ export function startReviewPreview({
     onLocal(true);
     video.src = url;
     video.load();
-    void probe();
-  } else {
+  }
+  if (url && !retrying) void probe();
+  else {
     // A readable master can still point at a missing rendition. Throttle
     // reattachment even when the next playlist request would succeed.
     timer = setTimeout(probe, 4000);

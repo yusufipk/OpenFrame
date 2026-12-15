@@ -2,16 +2,13 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { apiErrors, successResponse } from '@/lib/api-response';
 import { isBunnyVideoId } from '@/lib/bunny-cdn-token';
-import { notifyBunnyReady } from '@/lib/bunny-ready';
+import { notifyBunnyReady, webhookConfig } from '@/lib/bunny-ready';
 
 export async function POST(request: NextRequest) {
-  const key = process.env.BUNNY_STREAM_READ_ONLY_KEY?.trim();
-  const library =
-    process.env.BUNNY_STREAM_LIBRARY_ID || process.env.NEXT_PUBLIC_BUNNY_STREAM_LIBRARY_ID;
+  const config = webhookConfig();
   const signature = request.headers.get('x-bunnystream-signature') ?? '';
   if (
-    !key ||
-    !library ||
+    !config ||
     !request.body ||
     !/^[a-f0-9]{64}$/.test(signature) ||
     request.headers.get('x-bunnystream-signature-version') !== 'v1' ||
@@ -34,10 +31,10 @@ export async function POST(request: NextRequest) {
       chunks.push(value);
     }
     const raw = Buffer.concat(chunks);
-    const digest = createHmac('sha256', key).update(raw).digest();
+    const digest = createHmac('sha256', config.key).update(raw).digest();
     if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return apiErrors.unauthorized();
     const event = JSON.parse(raw.toString('utf8'));
-    if (String(event?.VideoLibraryId) !== library) return apiErrors.forbidden();
+    if (String(event?.VideoLibraryId) !== config.library) return apiErrors.forbidden();
     // Replays only wake a pending playlist check and never grant access.
     if (
       event.IsLiveStreamWebhook === false &&

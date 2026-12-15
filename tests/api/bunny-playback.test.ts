@@ -98,6 +98,10 @@ describe('GET /api/versions/[versionId]/playback', () => {
     signedInAs(await createUser());
     expect((await wait()).status).toBe(404);
     signedInAs(owner);
+    vi.stubEnv('BUNNY_STREAM_LIBRARY_ID', '');
+    vi.stubEnv('NEXT_PUBLIC_BUNNY_STREAM_LIBRARY_ID', '');
+    expect(await readData(await wait())).toEqual({ listening: false, ready: false });
+    vi.stubEnv('BUNNY_STREAM_LIBRARY_ID', '42');
     const interval = setInterval(() => notifyBunnyReady(bunnyId), 50);
     try {
       const allowed = await wait();

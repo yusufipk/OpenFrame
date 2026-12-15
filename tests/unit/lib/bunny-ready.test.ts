@@ -18,6 +18,20 @@ describe('Bunny playback notifications', () => {
     expect(await late).toBe(false);
     expect(vi.getTimerCount()).toBe(0);
   });
+  it('keeps existing groups usable at capacity and reclaims their slots', async () => {
+    vi.useFakeTimers();
+    const controllers = Array.from({ length: 512 }, () => new AbortController());
+    const pending = controllers.map((ctrl, i) => waitForBunny(String(i), ctrl.signal));
+    const extra = waitForBunny('0', controllers[0].signal);
+    notifyBunnyReady('0');
+    expect(await extra).toBe(true);
+    const fresh = waitForBunny('new', controllers[0].signal);
+    notifyBunnyReady('new');
+    expect(await fresh).toBe(true);
+    controllers.forEach((ctrl) => ctrl.abort());
+    await Promise.all(pending);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('removes a disconnected viewer immediately', async () => {
     vi.useFakeTimers();
     const controller = new AbortController();

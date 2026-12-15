@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { rememberLocalReview, forgetLocalReview } from '@/lib/client/local-review';
+import { rememberLocalReview, forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import type { PlayerAdapter, Version } from '@/components/video-page/types';
 
@@ -236,7 +236,7 @@ describe('local Bunny upload handoff', () => {
       'fetch',
       vi.fn(async () => new Response(null, { headers: { 'content-length': '2147483648' } }))
     );
-    const { video } = renderPlayer({
+    const { video, result } = renderPlayer({
       autoOriginalAllowed: true,
       activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 120 },
       activeProviderId: 'bunny',
@@ -246,6 +246,7 @@ describe('local Bunny upload handoff', () => {
       await vi.advanceTimersByTimeAsync(0);
     });
     expect(video.src).toContain('/v/playlist.m3u8');
+    expect(result.current.selectedQualityLevel).toBe(-1);
   });
   it.each([true, false])(
     'keeps the playhead and paused=%s after a ready callback',
@@ -299,6 +300,7 @@ describe('local Bunny upload handoff', () => {
       video.currentTime = 0;
       video.paused = true;
       act(() => video.fire('loadedmetadata'));
+      expect(localReviewFile('ver1')).toBeUndefined();
       expect(video.currentTime).toBe(23.75);
       expect(video.paused).toBe(paused);
     }

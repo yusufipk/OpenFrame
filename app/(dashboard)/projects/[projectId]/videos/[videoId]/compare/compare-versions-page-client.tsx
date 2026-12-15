@@ -1197,7 +1197,6 @@ function BunnyPanel({
     let isPlaying = false;
     let destroyed = false;
     let retryAttempt = 0;
-    let sourceMode: 'hls' | 'original' = 'hls';
     let retryTimer: ReturnType<typeof setTimeout> | null = null;
 
     const clearRetryTimer = () => {
@@ -1298,7 +1297,6 @@ function BunnyPanel({
     // without tearing the panel down.
     const latestBase = () => bunnyPlaybackRef.current.getLatestBaseUrl() ?? bunnyPlaybackBaseUrl;
     const hlsUrl = () => `${latestBase()}playlist.m3u8`;
-    const originalUrl = () => `${latestBase()}original`;
     // A token that expires mid-session fails the next request after playback has
     // started. Fetch a fresh grant once a minute at most and reload where it stopped.
     let lastTokenRecoveryAt = 0;
@@ -1323,7 +1321,7 @@ function BunnyPanel({
         pendingRestore = restore;
         videoEl.addEventListener('loadedmetadata', restore);
         const hls = hlsRef.current;
-        if (hls && sourceMode === 'hls') {
+        if (hls) {
           try {
             hls.stopLoad();
           } catch {
@@ -1333,24 +1331,10 @@ function BunnyPanel({
           hls.startLoad(-1);
           return;
         }
-        videoEl.src = getRetryUrl(sourceMode === 'original' ? originalUrl() : hlsUrl());
+        videoEl.src = getRetryUrl(hlsUrl());
         videoEl.load();
       });
       return true;
-    };
-    const activateOriginalFallback = (): void => {
-      sourceMode = 'original';
-      clearRetryTimer();
-      if (hlsRef.current) {
-        try {
-          hlsRef.current.destroy();
-        } catch {
-          /* ignore */
-        }
-        hlsRef.current = null;
-      }
-      videoEl.src = getRetryUrl(originalUrl());
-      videoEl.load();
     };
     const onError = () => {
       if (destroyed) return;
@@ -1359,12 +1343,9 @@ function BunnyPanel({
         if (videoEl.error?.code === MediaError.MEDIA_ERR_NETWORK) recoverWithFreshToken();
         return;
       }
-      if (sourceMode === 'hls') {
-        activateOriginalFallback();
-        return;
-      }
+      if (hlsRef.current) return;
       scheduleRetry(() => {
-        videoEl.src = getRetryUrl(originalUrl());
+        videoEl.src = getRetryUrl(hlsUrl());
         videoEl.load();
       });
     };
@@ -1376,11 +1357,9 @@ function BunnyPanel({
     videoEl.addEventListener('ended', onEnded);
     videoEl.addEventListener('error', onError);
     if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      sourceMode = 'hls';
       videoEl.src = hlsUrl();
       videoEl.load();
     } else if (Hls.isSupported()) {
-      sourceMode = 'hls';
       const hls = new Hls();
       hlsRef.current = hls;
       hls.attachMedia(videoEl);
@@ -1423,16 +1402,7 @@ function BunnyPanel({
           // Either still encoding or a grant that expired before playback started;
           // the hook throttles the refresh and the retries below pick it up.
           if (responseCode === 403) void bunnyPlaybackRef.current.refresh();
-          if (sourceMode === 'hls') {
-            activateOriginalFallback();
-            return;
-          }
           scheduleRetry(() => {
-            if (sourceMode === 'original') {
-              videoEl.src = getRetryUrl(originalUrl());
-              videoEl.load();
-              return;
-            }
             const retryUrl = getRetryUrl(hlsUrl());
             try {
               hls.stopLoad();

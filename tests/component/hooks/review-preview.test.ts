@@ -100,7 +100,7 @@ describe('review preview', () => {
     ready = true;
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
-    expect(localReviewFile('v1')).toBeUndefined();
+    expect(localReviewFile('v1')).toBe(file);
     stop?.();
     expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
   });
@@ -118,6 +118,36 @@ describe('review preview', () => {
     expect(onReady).toHaveBeenCalledOnce();
     expect(localReviewFile('v1')).toBeUndefined();
     expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
+  });
+
+  it('keeps the local cut through an early notification, a stale grant and an empty playlist', async () => {
+    const refresh = vi.fn();
+    let count = 0;
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (input !== manifest) return Response.json({ data: { ready: true } });
+      count++;
+      if (count === 1) return new Response('', { status: 403 });
+      return new Response('#EXTM3U');
+    });
+    rememberLocalReview('v1', file);
+    const video = document.createElement('video');
+    video.load = vi.fn();
+    stop = startReviewPreview({
+      video,
+      versionId: 'v1',
+      playlist: () => manifest,
+      refresh,
+      onLocal,
+      onReady,
+    });
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(refresh).toHaveBeenCalledOnce();
+    expect(count).toBeGreaterThanOrEqual(2);
+    expect(onReady).not.toHaveBeenCalled();
+    expect(video.src).toBe(`blob:${window.location.origin}/local`);
+    video.dispatchEvent(new Event('error'));
+    expect(localReviewFile('v1')).toBeUndefined();
+    expect(revoke).toHaveBeenCalledOnce();
   });
 
   it('never attaches another version’s file or acts on a late probe after teardown', async () => {

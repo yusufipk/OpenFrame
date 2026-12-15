@@ -14,6 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Page, Route } from '@playwright/test';
 import { test, expect, storageStateFor } from './fixtures';
+import { createVersion } from '../factories';
 import { REPO_ROOT } from '../helpers/env';
 
 const CDN_ORIGIN = 'https://bunny-e2e.b-cdn.net';
@@ -152,6 +153,40 @@ test('a remembered Original never downloads a huge cut without a fresh choice', 
   await qualityButton(page).click();
   await page.getByRole('menuitem', { name: 'Original', exact: true }).click();
   await expect.poll(() => requests.includes('original')).toBe(true);
+});
+
+test('compare retries both missing playlists without loading either original', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+  const second = seeded.providerVideoId + '-2';
+  await createVersion({
+    videoParentId: seeded.videoId,
+    versionNumber: 2,
+    providerId: 'bunny',
+    providerVideoId: second,
+    originalUrl: 'https://iframe.mediadelivery.net/embed/1/' + second,
+    isActive: false,
+  });
+  const requests: string[] = [];
+  await page.route(CDN_ORIGIN + '/**', async (route) => {
+    requests.push(new URL(route.request().url()).pathname);
+    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
+  });
+  await page.goto('/projects/' + seeded.project.id + '/videos/' + seeded.videoId + '/compare');
+  await expect
+    .poll(
+      () =>
+        requests.some((p) => p.endsWith('/original')) ||
+        [seeded.providerVideoId, second].every(
+          (id) => requests.filter((p) => p === '/' + id + '/playlist.m3u8').length >= 2
+        ),
+      { timeout: 20000 }
+    )
+    .toBe(true);
+  expect(requests.filter((p) => p.endsWith('/original'))).toEqual([]);
 });
 
 test('a missing playlist never starts a huge download and recovers in the same tab', async ({

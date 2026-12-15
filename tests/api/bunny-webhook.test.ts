@@ -4,7 +4,10 @@ import { POST } from '@/app/api/bunny/webhook/route';
 import { notifyBunnyReady } from '@/lib/bunny-ready';
 import { apiRequest } from '../helpers/request';
 
-vi.mock('@/lib/bunny-ready', () => ({ notifyBunnyReady: vi.fn() }));
+vi.mock('@/lib/bunny-ready', async (original) => ({
+  ...(await original<typeof import('@/lib/bunny-ready')>()),
+  notifyBunnyReady: vi.fn(),
+}));
 const body = (status: number, library = 42, live = false) =>
   JSON.stringify(
     { VideoLibraryId: library, VideoGuid: 'test-video', Status: status, IsLiveStreamWebhook: live },
@@ -44,6 +47,8 @@ describe('Bunny webhook', () => {
     expect(notifyBunnyReady).not.toHaveBeenCalled();
     expect((await send(body(4))).status).toBe(200);
     expect(notifyBunnyReady).toHaveBeenCalledExactlyOnceWith('test-video');
+    expect((await send(body(3))).status).toBe(200);
+    expect(notifyBunnyReady).toHaveBeenCalledTimes(2);
   });
   it('refuses oversized or unconfigured callbacks', async () => {
     expect((await send(body(4) + ' '.repeat(16384))).status).toBe(400);

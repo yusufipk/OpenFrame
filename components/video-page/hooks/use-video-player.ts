@@ -11,7 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
-import { localReviewFile } from '@/lib/client/local-review';
+import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
@@ -587,9 +587,14 @@ export function useVideoPlayer({
           if (destroyed || sourceMode === 'preview' || !activeVersionId) return;
           sourceMode = 'preview';
           usingHlsJs = false;
-          hlsInstance?.destroy();
+          const previousHls = hlsInstance;
           hlsRef.current = null;
           hlsInstance = null;
+          try {
+            previousHls?.destroy();
+          } catch {
+            // A broken media attachment must not prevent a new preview.
+          }
           videoEl.removeAttribute('src');
           videoEl.load();
           setActiveBunnySource('hls');
@@ -601,6 +606,7 @@ export function useVideoPlayer({
           stopPreview = startReviewPreview({
             video: videoEl,
             versionId: activeVersionId,
+            retrying: retryAttempt > 0,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
             onLocal: (active) => {
@@ -677,7 +683,14 @@ export function useVideoPlayer({
         };
 
         const onLoadedMetadata = () => {
-          if (destroyed || (sourceMode === 'preview' && !videoEl.videoWidth)) return;
+          if (
+            destroyed ||
+            (sourceMode === 'preview' && (!videoEl.videoWidth || !videoEl.videoHeight))
+          )
+            return;
+          // A master playlist can precede its first playable segment. Keep the
+          // file available for recovery until the stream has actually opened.
+          if (sourceMode === 'hls' && activeVersionId) forgetLocalReview(activeVersionId);
           if (sourceMode === 'original') {
             // A container the browser opens but whose video track it cannot decode (a
             // ProRes .mov in Chrome, say) reports no picture size and plays sound only.
@@ -938,6 +951,7 @@ export function useVideoPlayer({
               }
             });
           } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+            setSelectedQualityLevel(-1);
             videoEl.src = retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl();
             videoEl.load();
           } else {
