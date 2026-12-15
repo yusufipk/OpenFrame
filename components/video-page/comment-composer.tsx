@@ -316,7 +316,10 @@ export const CommentComposer = memo(function CommentComposer({
                 onClick={() => handleAddComment()}
                 disabled={
                   disabled ||
-                  (!commentText.trim() && imageFiles.length === 0 && !annotationStrokes) ||
+                  (!commentText.trim() &&
+                    imageFiles.length === 0 &&
+                    !annotationStrokes &&
+                    !isAnnotating) ||
                   isSubmittingComment ||
                   isUploadingImage
                 }
@@ -379,20 +382,11 @@ export const CommentComposer = memo(function CommentComposer({
               {availableTags.length > 0 && (
                 <DropdownMenu>
                   <DropdownMenuTrigger asChild>
-                    <Button
-                      size="icon"
-                      variant={selectedTagId ? 'default' : 'outline'}
-                      title="Select tag"
-                      style={
-                        selectedTagId
-                          ? {
-                              backgroundColor: availableTags.find((t) => t.id === selectedTagId)
-                                ?.color,
-                            }
-                          : undefined
-                      }
-                    >
-                      <Tag className="h-4 w-4" />
+                    <Button size="icon" variant="outline" title="Select tag">
+                      <Tag
+                        className="h-4 w-4"
+                        fill={availableTags.find((t) => t.id === selectedTagId)?.color ?? 'none'}
+                      />
                     </Button>
                   </DropdownMenuTrigger>
                   <DropdownMenuContent align="end">

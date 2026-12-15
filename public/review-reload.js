@@ -1,4 +1,4 @@
-// This worker has a dedicated, unused scope and no fetch handler. Keep a File
+// Keep this worker on a dedicated, unused scope. Never intercept fetches. Keep a File
 // reference only across a short reload, without Cache Storage or IndexedDB.
 const transfers = new Map();
 self.onmessage = (event) => {

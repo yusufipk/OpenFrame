@@ -338,28 +338,31 @@ export const PlayerCore = memo(function PlayerCore({
             />
           )}
 
-          {(!isPlaying || !isShortShot) && (
-            <div
-              className={cn(
-                'absolute inset-0 flex items-center justify-center bg-black/20 transition-opacity duration-300',
-                (showBunnyProcessingOverlay || showBunnyErrorOverlay) &&
-                  'opacity-0 pointer-events-none',
-                isPlaying
-                  ? cursorIdle
-                    ? 'opacity-0'
-                    : 'opacity-0 group-hover:opacity-100'
-                  : 'opacity-100'
-              )}
-            >
-              <div className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center relative z-10">
-                {isPlaying ? (
-                  <Pause className="h-8 w-8 text-white relative right-[-1px]" />
-                ) : (
-                  <Play className="h-8 w-8 text-white relative left-[2px]" />
+          {!isAnnotating &&
+            !isEditingAnnotation &&
+            !viewingAnnotation &&
+            (!isPlaying || !isShortShot) && (
+              <div
+                className={cn(
+                  'absolute inset-0 flex items-center justify-center bg-black/20 transition-opacity duration-300',
+                  (showBunnyProcessingOverlay || showBunnyErrorOverlay) &&
+                    'opacity-0 pointer-events-none',
+                  isPlaying
+                    ? cursorIdle
+                      ? 'opacity-0'
+                      : 'opacity-0 group-hover:opacity-100'
+                    : 'opacity-100'
                 )}
+              >
+                <div className="w-16 h-16 rounded-full bg-black/60 flex items-center justify-center relative z-10">
+                  {isPlaying ? (
+                    <Pause className="h-8 w-8 text-white relative right-[-1px]" />
+                  ) : (
+                    <Play className="h-8 w-8 text-white relative left-[2px]" />
+                  )}
+                </div>
               </div>
-            </div>
-          )}
+            )}
 
           {showBunnyProcessingOverlay && (
             <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/65">

@@ -6,7 +6,13 @@ import {
   freezeReview,
   readReview,
   saveUploadThreads,
+  updateReview,
 } from '@/lib/client/upload-review';
+import {
+  stageAttachment,
+  suspendAttachments,
+  resumeAttachments,
+} from '@/lib/client/upload-attachments';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import type { Comment, CommentTag, VideoData } from '@/components/video-page/types';
 import { buildLiveWebm, readWebmDuration } from '../../helpers/webm-fixture';
@@ -1346,4 +1352,34 @@ describe('useCommentActions voice recording', () => {
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(recordedChunk);
     FakeMediaRecorder.isTypeSupported = originalIsTypeSupported;
   });
+});
+
+it('revokes thumbnails on unmount and restores the actual file on a retry', async () => {
+  const file = new File(['cut'], 'upload.mov');
+  const image = new File(['photo'], 'image.png', { type: 'image/png' });
+  const create = vi
+    .spyOn(URL, 'createObjectURL')
+    .mockReturnValueOnce('blob:first')
+    .mockReturnValueOnce('blob:retry');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  try {
+    const comment = makeComment({
+      id: 'note',
+      images: [{ id: 'i', url: stageAttachment(file, image) }],
+    });
+    updateReview(file, { comments: [comment] });
+    finishReview(file, false);
+    suspendAttachments(file);
+    expect(revoke).toHaveBeenCalledWith('blob:first');
+    const comments = resumeAttachments(file, readReview(file)!.comments)!;
+    expect(comments[0].images[0].url).toBe('blob:retry');
+    updateReview(file, { comments });
+    await saveUploadThreads(file, 'vid1', { id: ACTIVE_VERSION, uploadedById: 'user1' });
+    expect(callsTo('/api/upload/image', 'POST')[0][1].body.get('image').name).toBe('image.png');
+    finishReview(file, true);
+    expect(revoke).toHaveBeenCalledWith('blob:retry');
+  } finally {
+    create.mockRestore();
+    revoke.mockRestore();
+  }
 });

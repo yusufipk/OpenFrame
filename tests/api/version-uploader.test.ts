@@ -127,6 +127,15 @@ describe('version uploader', () => {
       expect(result.status).toBe(400);
       expect(await db.video.count()).toBe(0);
     }
+    const longStroke = { ...strokes[0], points: Array(2000).fill({ x: 0.123456, y: 0.654321 }) };
+    const drawing = { content: '', timestamp: 1, annotationData: Array(22).fill(longStroke) };
+    const oversized = await callRoute(
+      addVideo,
+      apiRequest(path, { body: { ...body('big'), uploadComments: [drawing, drawing] } }),
+      { projectId }
+    );
+    expect(oversized.status).toBe(400);
+    expect(await db.video.count()).toBe(0);
     const first = await callRoute(addVideo, apiRequest(path, { body: body('clip-first') }), {
       projectId,
     });

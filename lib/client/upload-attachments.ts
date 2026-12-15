@@ -12,6 +12,31 @@ export function stageAttachment(source: File, file: File) {
   files.set(url, file);
   return url;
 }
+// A failed original upload can be retried with the same File. Drop object
+// URLs on unmount, but retain the files as long as the queue entry exists.
+const suspended = new WeakSet<File>();
+export function suspendAttachments(source: File) {
+  const files = attachments.get(source);
+  if (!files) return;
+  for (const url of files.keys()) URL.revokeObjectURL(url);
+  suspended.add(source);
+}
+
+export function resumeAttachments(source: File, comments: Comment[]) {
+  if (!suspended.delete(source)) return;
+  const files = attachments.get(source);
+  if (!files) return;
+  const restore = (url: string) => {
+    const attachment = files.get(url);
+    return attachment ? stageAttachment(source, attachment) : url;
+  };
+  const renew = (note: CommentReply) => ({
+    ...note,
+    voiceUrl: note.voiceUrl ? restore(note.voiceUrl) : null,
+    images: note.images.map((image) => ({ ...image, url: restore(image.url) })),
+  });
+  return comments.map((c) => ({ ...c, ...renew(c), replies: c.replies.map(renew) }));
+}
 export function releaseAttachments(source: File, keep: Comment[] = []) {
   const files = attachments.get(source);
   if (!files) return;

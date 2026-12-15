@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
 
 const add = vi.fn();
-const videoEncoder = vi.fn(async (_codec: string) => true);
-const audioEncoder = vi.fn(async (_codec: string) => true);
+const videoEncoder = vi.fn<(codec: string) => Promise<boolean>>(async () => true);
+const audioEncoder = vi.fn<(codec: string) => Promise<boolean>>(async () => true);
 const canvasOptions = vi.fn();
 const options = vi.fn();
 const finalize = vi.fn();

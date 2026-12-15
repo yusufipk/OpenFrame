@@ -16,9 +16,9 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog';
-import { readReview, subscribeReview } from '@/lib/client/upload-review';
+import { readReview, subscribeReview, updateReview } from '@/lib/client/upload-review';
 import { subscribeCopyOffer, readCopyOffer } from '@/lib/client/review-copy';
-import { releaseAttachments } from '@/lib/client/upload-attachments';
+import { suspendAttachments, resumeAttachments } from '@/lib/client/upload-attachments';
 import { beginUnloadGuard } from '@/lib/client/unload-guard';
 import { reviewBitrate } from '@/lib/review-copy';
 import type { VideoData } from '@/components/video-page/types';
@@ -48,12 +48,12 @@ export function LocalUploadPreview({
   const [open, setOpen] = useState(true);
   const [confirmBack, setConfirmBack] = useState(false);
   useEffect(() => (file ? beginUnloadGuard() : undefined), [file]);
-  useEffect(
-    () => () => {
-      if (file) releaseAttachments(file);
-    },
-    [file]
-  );
+  useEffect(() => {
+    if (!file) return;
+    const comments = resumeAttachments(file, readReview(file)?.comments ?? []);
+    if (comments) updateReview(file, { comments });
+    return () => suspendAttachments(file);
+  }, [file]);
   if (!file) return null;
   if (!open)
     return (

@@ -29,7 +29,11 @@ import {
 } from '@/components/video-page/image-upload-utils';
 import { readReview, updateReview } from '@/lib/client/upload-review';
 import { stageAttachment } from '@/lib/client/upload-attachments';
-import { MAX_UPLOAD_COMMENTS, MAX_UPLOAD_COMMENT_LENGTH } from '@/lib/upload-comments';
+import {
+  MAX_UPLOAD_COMMENTS,
+  MAX_UPLOAD_COMMENT_LENGTH,
+  MAX_UPLOAD_DRAWING_BYTES,
+} from '@/lib/upload-comments';
 import { MAX_COMMENT_IMAGES } from '@/lib/comment-images';
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { withWebmDuration } from '@/lib/webm-duration';
@@ -137,6 +141,24 @@ export function useCommentActions({
       return true;
     },
     [uploadFile, uploadReady]
+  );
+  const canDraw = useCallback(
+    (drawing?: string | null, editedId?: string) => {
+      if (!uploadFile || !drawing) return true;
+      const bytes =
+        readReview(uploadFile)?.comments.reduce(
+          (n, c) => n + (c.id === editedId ? 0 : (c.annotationData?.length ?? 0)),
+          0
+        ) ?? 0;
+      if (
+        bytes + drawing.length <= MAX_UPLOAD_DRAWING_BYTES &&
+        validateAnnotationStrokes(JSON.parse(drawing))?.length
+      )
+        return true;
+      toast.error('Simplify the drawing before adding this comment.');
+      return false;
+    },
+    [uploadFile]
   );
   const localVoice = useCallback(
     (blob: Blob, duration: number) => {
@@ -360,6 +382,7 @@ export function useCommentActions({
         : (commentRangeStart ?? capturedAnnotation?.timestamp ?? currentTime);
       if (!canStage(commentText, commentTimestamp, commentRangeEnd)) return;
       const serializedAnnotation = effectiveStrokes ? JSON.stringify(effectiveStrokes) : null;
+      if (!canDraw(serializedAnnotation)) return;
       const hasImages = imageFiles.length > 0;
       const optimisticComment: Comment = {
         id: tempId,
@@ -499,6 +522,7 @@ export function useCommentActions({
     },
     [
       uploadFile,
+      canDraw,
       canStage,
       setCommentText,
       commentText,
@@ -1195,6 +1219,7 @@ export function useCommentActions({
       }
 
       try {
+        if (!canDraw(finalAnnotationData, commentId)) return;
         const uploadedImageUrls = uploadFile
           ? editImageFiles.map((file) => stageAttachment(uploadFile, file))
           : await uploadImageFiles(editImageFiles);
@@ -1242,7 +1267,7 @@ export function useCommentActions({
               };
             return {
               ...c,
-              replies: c.replies.map((r) =>
+              replies: (c.replies ?? []).map((r) =>
                 r.id === commentId ? { ...r, content: editText.trim(), images: savedImages } : r
               ),
             };
@@ -1285,6 +1310,7 @@ export function useCommentActions({
     },
     [
       uploadFile,
+      canDraw,
       canStage,
       editText,
       editTagId,

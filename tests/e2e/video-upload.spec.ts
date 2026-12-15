@@ -109,6 +109,7 @@ test('a video file is uploaded to object storage and a second version is added',
     await page.getByRole('menuitem', { name: /Review cut/ }).click();
     await review.getByTitle('Draw annotation on video').click();
     const canvas = review.getByLabel('Annotation canvas', { exact: true });
+    await review.getByRole('button', { name: 'Green', exact: true }).click();
     const bounds = await canvas.boundingBox();
     if (!bounds) throw new Error('Missing annotation surface');
     await page.mouse.move(bounds.x + bounds.width * 0.3, bounds.y + bounds.height * 0.3);
@@ -117,6 +118,8 @@ test('a video file is uploaded to object storage and a second version is added',
       steps: 8,
     });
     await page.mouse.up();
+    await expect(canvas.locator('path')).toHaveCount(1);
+    await expect(review.getByRole('button', { name: 'Add comment' })).toBeEnabled();
     await review.getByPlaceholder('Add a comment...').fill('Trim the opening shot');
     await review.getByRole('button', { name: 'Add comment' }).click();
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
@@ -178,7 +181,7 @@ test('a video file is uploaded to object storage and a second version is added',
   const note = await db.comment.findFirstOrThrow({
     where: { authorId: seededUser.id, content: 'Trim the opening shot' },
   });
-  expect(JSON.parse(note.annotationData!)).toHaveLength(1);
+  expect(JSON.parse(note.annotationData!)).toEqual([expect.objectContaining({ color: '#34C759' })]);
   expect(note.timestampEnd).toBeGreaterThan(note.timestamp);
   expect(note.tagId).toBe(tag.id);
   const image = await db.comment.findFirstOrThrow({
