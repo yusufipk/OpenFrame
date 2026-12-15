@@ -102,6 +102,9 @@ export function sanitizeSubtitleLabel(value: unknown, fallback: string): string 
  * valid file is never mangled by a legacy codepage.
  */
 export function decodeSubtitleBuffer(buffer: Uint8Array): string | null {
+  // windows-1254 accepts any bytes, so UTF-16 has to be recognised by its byte order mark first.
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer);
+  if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer);
   for (const encoding of ['utf-8', 'windows-1254', 'windows-1252']) {
     try {
       const decoded = new TextDecoder(encoding, { fatal: true }).decode(buffer);
