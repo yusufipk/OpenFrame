@@ -115,7 +115,6 @@ interface VideoPageContentProps {
     video: VideoData;
     file: File;
     copy?: File;
-    header: React.ReactNode;
     saving: boolean;
     remove: (id: string) => void;
   };
@@ -953,7 +952,7 @@ export function VideoPageContent({
     setVideo,
   });
 
-  const containerHeight = 'h-dvh';
+  const containerHeight = upload ? 'flex-1 min-h-0' : 'h-dvh';
   const backHref =
     mode === 'dashboard'
       ? `/projects/${propProjectId}`
@@ -1163,9 +1162,7 @@ export function VideoPageContent({
               </div>
             </div>
           )}
-          {upload ? (
-            !isFullscreenMode && upload.header
-          ) : (
+          {!upload && (
             <VideoPageHeader
               mode={mode}
               mediaType={isImage ? 'IMAGE' : 'VIDEO'}

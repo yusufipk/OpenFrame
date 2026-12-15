@@ -6,6 +6,16 @@ import { Dialog } from 'radix-ui';
 import { ArrowLeft, Check, Film, Loader2, MonitorPlay } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+} from '@/components/ui/alert-dialog';
 import { readReview, subscribeReview, updateReview } from '@/lib/client/upload-review';
 import { subscribeCopyOffer, readCopyOffer } from '@/lib/client/review-copy';
 import { beginUnloadGuard } from '@/lib/client/unload-guard';
@@ -18,8 +28,8 @@ const ReviewPage = dynamic(
   () => import('@/components/video-page-content').then((m) => m.VideoPageContent),
   {
     loading: () => (
-      <div className="grid h-dvh place-items-center">
-        <Loader2 className="animate-spin" />
+      <div className="grid h-full place-items-center">
+        <Loader2 className="animate-spin" aria-label="Loading review" />
       </div>
     ),
   }
@@ -27,6 +37,7 @@ const ReviewPage = dynamic(
 
 export function LocalUploadPreview({ file, progress }: { file?: File | null; progress: number }) {
   const [open, setOpen] = useState(true);
+  const [confirmBack, setConfirmBack] = useState(false);
   useEffect(() => (file ? beginUnloadGuard() : undefined), [file]);
   if (!file) return null;
   if (!open)
@@ -37,7 +48,12 @@ export function LocalUploadPreview({ file, progress }: { file?: File | null; pro
       </Button>
     );
   return (
-    <Dialog.Root open onOpenChange={setOpen}>
+    <Dialog.Root
+      open
+      onOpenChange={(next) => {
+        if (!next) setConfirmBack(true);
+      }}
+    >
       <Dialog.Portal>
         <Dialog.Content
           data-slot="dialog-content"
@@ -62,6 +78,20 @@ export function LocalUploadPreview({ file, progress }: { file?: File | null; pro
             file={file}
             progress={progress}
           />
+          <AlertDialog open={confirmBack} onOpenChange={setConfirmBack}>
+            <AlertDialogContent>
+              <AlertDialogHeader>
+                <AlertDialogTitle>Leave review?</AlertDialogTitle>
+                <AlertDialogDescription>
+                  Your upload will continue in this tab.
+                </AlertDialogDescription>
+              </AlertDialogHeader>
+              <AlertDialogFooter>
+                <AlertDialogCancel>Stay in review</AlertDialogCancel>
+                <AlertDialogAction onClick={() => setOpen(false)}>Back to upload</AlertDialogAction>
+              </AlertDialogFooter>
+            </AlertDialogContent>
+          </AlertDialog>
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
@@ -139,10 +169,98 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
         : 'Uploading…';
   return (
     <div
+      className="group/upload flex h-dvh flex-col overflow-hidden bg-background"
       onLoadedMetadataCapture={(event) => {
         if (event.target instanceof HTMLVideoElement) setDuration(event.target.duration);
       }}
     >
+      <header className="shrink-0 border-b bg-background">
+        <div className="flex min-h-12 items-center gap-2 px-3 py-2 sm:gap-3">
+          <Dialog.Close asChild>
+            <Button variant="ghost" size="sm" aria-label="Back to upload">
+              <ArrowLeft />
+              <span className="hidden sm:inline">Back</span>
+            </Button>
+          </Dialog.Close>
+          <span className="min-w-0 flex-1 truncate border-l pl-3 text-sm font-medium">
+            {file.name}
+          </span>
+          <span
+            role="status"
+            className="flex max-w-[75%] shrink-0 items-center gap-2 text-xs font-semibold tabular-nums sm:text-sm"
+          >
+            <Loader2 aria-hidden className="size-4 animate-spin shrink-0 text-primary" />
+            {status}
+          </span>
+        </div>
+        <div
+          role="progressbar"
+          aria-label="Upload progress"
+          aria-valuenow={progress}
+          className="h-1.5 bg-muted"
+        >
+          <div className="h-full bg-primary" style={{ width: progress + '%' }} />
+        </div>
+        {offer &&
+          (offer.status !== 'offer' ||
+            (!review?.saving &&
+              (!Number.isFinite(duration) || !duration || reviewBitrate(duration) > 0))) && (
+            <div className="flex flex-col gap-2 border-t bg-muted px-3 py-2 md:flex-row md:items-center md:justify-between cramped:group-has-[textarea:focus]/upload:hidden [:root:fullscreen_&]:hidden">
+              <div className="flex items-center gap-2">
+                {offer.status === 'done' ? (
+                  <Check className="size-4 text-green-500" aria-hidden />
+                ) : (
+                  <Film className="size-4 text-muted-foreground" aria-hidden />
+                )}
+                <span role="status" className="min-w-36 flex-1 text-sm">
+                  {offer.label}
+                </span>
+              </div>
+              {offer.action && (
+                <div className="flex flex-wrap items-center justify-end gap-1">
+                  {offer.status === 'offer' && (
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="px-2"
+                      variant="ghost"
+                      disabled={saving}
+                      onClick={async () => {
+                        setSaving(true);
+                        try {
+                          const response = await fetch('/api/settings/preferences', {
+                            method: 'PATCH',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ askForReviewCopy: false }),
+                          });
+                          if (!response.ok) throw new Error('Preference update failed');
+                          offer.dismiss?.();
+                          toast.success('Preview prompts off. You can turn them on in Settings.');
+                        } catch {
+                          toast.error('Could not save your preference.');
+                        } finally {
+                          setSaving(false);
+                        }
+                      }}
+                    >
+                      Don&apos;t ask again
+                    </Button>
+                  )}
+                  <Button
+                    disabled={saving}
+                    type="button"
+                    size="sm"
+                    className="px-2"
+                    variant={offer.status === 'offer' ? 'default' : 'outline'}
+                    onClick={offer.action}
+                  >
+                    {offer.status === 'offer' ? 'Create & upload' : 'Stop preview'}
+                  </Button>
+                </div>
+              )}
+            </div>
+          )}
+      </header>
       <ReviewPage
         mode="dashboard"
         videoId=""
@@ -156,97 +274,6 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
             if (draft && !draft.saving)
               updateReview(file, { comments: draft.comments.filter((_, i) => i !== Number(id)) });
           },
-          header: (
-            <header className="shrink-0 border-b bg-background cramped:group-has-[textarea:focus]/page:hidden">
-              <div className="flex min-h-12 items-center gap-3 px-3 py-2">
-                <Dialog.Close asChild>
-                  <Button variant="ghost" size="sm" aria-label="Back to upload">
-                    <ArrowLeft />
-                    Back
-                  </Button>
-                </Dialog.Close>
-                <span className="min-w-0 flex-1 truncate border-l pl-3 text-sm font-medium">
-                  {file.name}
-                </span>
-                <span
-                  role="status"
-                  className="flex items-center gap-2 text-xs tabular-nums text-muted-foreground"
-                >
-                  <Loader2 className="size-3 animate-spin shrink-0" />
-                  {status}
-                </span>
-              </div>
-              <div
-                role="progressbar"
-                aria-label="Upload progress"
-                aria-valuenow={progress}
-                className="h-1 bg-muted"
-              >
-                <div className="h-full bg-primary" style={{ width: progress + '%' }} />
-              </div>
-              {offer &&
-                (offer.status !== 'offer' ||
-                  (!review?.saving &&
-                    (!Number.isFinite(duration) || !duration || reviewBitrate(duration) > 0))) && (
-                  <div className="flex flex-col gap-2 border-t bg-muted/40 p-3 md:flex-row md:items-center md:justify-between">
-                    <div className="flex items-center gap-2">
-                      {offer.status === 'done' ? (
-                        <Check className="size-4 text-green-500" aria-hidden />
-                      ) : (
-                        <Film className="size-4 text-muted-foreground" aria-hidden />
-                      )}
-                      <span role="status" className="min-w-36 flex-1 text-sm">
-                        {offer.label}
-                      </span>
-                    </div>
-                    {offer.action && (
-                      <div className="flex flex-wrap items-center justify-end gap-1">
-                        {offer.status === 'offer' && (
-                          <Button
-                            type="button"
-                            size="sm"
-                            className="px-2"
-                            variant="ghost"
-                            disabled={saving}
-                            onClick={async () => {
-                              setSaving(true);
-                              try {
-                                const response = await fetch('/api/settings/preferences', {
-                                  method: 'PATCH',
-                                  headers: { 'Content-Type': 'application/json' },
-                                  body: JSON.stringify({ askForReviewCopy: false }),
-                                });
-                                if (!response.ok) throw new Error('Preference update failed');
-                                offer.dismiss?.();
-                                toast.success(
-                                  'Preview prompts off. You can turn them on in Settings.'
-                                );
-                              } catch {
-                                toast.error('Could not save your preference.');
-                              } finally {
-                                setSaving(false);
-                              }
-                            }}
-                          >
-                            Don&apos;t ask again
-                          </Button>
-                        )}
-                        <Button
-                          disabled={saving}
-                          type="button"
-                          size="sm"
-                          className="px-2"
-                          variant={offer.status === 'offer' ? 'default' : 'outline'}
-                          onClick={offer.action}
-                        >
-                          {offer.status === 'offer' ? 'Create & upload' : 'Stop preview'}
-                        </Button>
-                      </div>
-                    )}
-                  </div>
-                )}
-            </header>
-          ),
         }}
       />
     </div>

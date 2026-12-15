@@ -98,6 +98,7 @@ test('a video file is uploaded to object storage and a second version is added',
     await expect(review.getByTitle('Record voice comment')).toHaveCount(0);
     await review.getByPlaceholder('Add a comment...').fill('Draft for later');
     await review.getByRole('button', { name: 'Back to upload' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Back to upload' }).click();
     await page.getByRole('button', { name: 'Review upload' }).click();
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
   } finally {
