@@ -1667,7 +1667,9 @@ export function useVideoPlayer({
   useEffect(() => {
     if (activeProviderId === 'r2-image') return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      const dialogs = document.querySelectorAll('[data-slot="dialog-content"]');
+      const dialogs = document.querySelectorAll(
+        '[data-slot="dialog-content"], [data-slot="alert-dialog-content"]'
+      );
       if (activeProviderId === 'local') {
         if (!dialogs[dialogs.length - 1]?.contains(videoRef.current)) return;
       } else if (dialogs.length) return;

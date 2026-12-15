@@ -158,7 +158,8 @@ test.describe('new cuts from the desktop', () => {
     }) => {
       const { project } = await seed.project(seededUser);
       await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
-      await page.goto(`/projects/${project.id}`);
+      await page.goto('/dashboard');
+      await page.locator(`a[href="/projects/${project.id}"]`).first().click();
       const files = page.getByRole('heading', { name: project.name, exact: true });
       await expect(files).toBeVisible();
       await page.evaluate(() => window.history.pushState(null, '', '?review=1'));
@@ -188,17 +189,26 @@ test.describe('new cuts from the desktop', () => {
         expect(await review.evaluate(layer)).toBeGreaterThan(await nav.evaluate(layer));
         await expect(status).toBeInViewport();
         await expect(review.getByRole('progressbar', { name: 'Upload progress' })).toBeInViewport();
-        const warningText = page.waitForEvent('dialog', { timeout: 5000 });
+        // Undoing a filter keeps the queue mounted. Only leaving the project needs confirmation.
+        const warnings: string[] = [];
+        page.on('dialog', async (prompt) => {
+          warnings.push(prompt.message());
+          await prompt.dismiss();
+        });
         await page.evaluate(() => window.history.back());
-        const prompt = await warningText;
-        await prompt.dismiss();
-        expect(prompt.message()).toContain('cancel the upload');
-        await expect(page).toHaveURL(`/projects/${project.id}?review=1`);
+        await expect(page).toHaveURL(`/projects/${project.id}`, { timeout: 3000 });
+        expect(warnings).toEqual([]);
+        await page.evaluate(() => window.history.back());
+        await expect.poll(() => warnings).toEqual([expect.stringContaining('cancel the upload')]);
+        await expect(page).toHaveURL(`/projects/${project.id}`);
         await expect(status).toBeInViewport();
         await review.getByRole('button', { name: 'Back to upload' }).click();
         const warning = page.getByRole('alertdialog');
         await expect(warning).toContainText('Your upload will continue in this tab.');
-        await warning.getByRole('button', { name: 'Stay in review' }).click();
+        await warning.getByRole('button', { name: 'Stay in review' }).focus();
+        await page.keyboard.press('Space');
+        await expect(warning).toHaveCount(0);
+        await expect(review.getByLabel('Local preview')).toHaveJSProperty('paused', true);
         await expect(review).toBeVisible();
         await page.keyboard.press('Escape');
         await warning.getByRole('button', { name: 'Back to upload' }).click();

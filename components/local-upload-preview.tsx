@@ -169,7 +169,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
         : 'Uploading…';
   return (
     <div
-      className="flex h-dvh flex-col overflow-hidden bg-background"
+      className="group/upload flex h-dvh flex-col overflow-hidden bg-background"
       onLoadedMetadataCapture={(event) => {
         if (event.target instanceof HTMLVideoElement) setDuration(event.target.duration);
       }}
@@ -205,7 +205,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
           (offer.status !== 'offer' ||
             (!review?.saving &&
               (!Number.isFinite(duration) || !duration || reviewBitrate(duration) > 0))) && (
-            <div className="flex flex-col gap-2 border-t bg-muted px-3 py-2 md:flex-row md:items-center md:justify-between">
+            <div className="flex flex-col gap-2 border-t bg-muted px-3 py-2 md:flex-row md:items-center md:justify-between cramped:group-has-[textarea:focus]/upload:hidden [:root:fullscreen_&]:hidden">
               <div className="flex items-center gap-2">
                 {offer.status === 'done' ? (
                   <Check className="size-4 text-green-500" aria-hidden />
