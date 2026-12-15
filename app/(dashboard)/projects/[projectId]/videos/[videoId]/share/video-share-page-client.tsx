@@ -7,6 +7,8 @@ import {
   Check,
   Copy,
   Link2,
+  ImagePlus,
+  ImageIcon,
   Loader2,
   RefreshCcw,
   ShieldOff,
@@ -29,6 +31,8 @@ interface ShareLinkData {
   allowGuests: boolean;
   allowDownloads: boolean;
   hasPassword: boolean;
+  thumbnailPath: string | null;
+  hasCustomThumbnail: boolean;
   firstOpenedAt: string | null;
   lastOpenedAt: string | null;
 }
@@ -53,6 +57,8 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
   const [allowDownloads, setAllowDownloads] = useState(false);
   const [linkActivity, setLinkActivity] = useState<ShareLinkData | null>(null);
 
+  const imageInput = useRef<HTMLInputElement>(null);
+  const [failedThumbnail, setFailedThumbnail] = useState<string | null>(null);
   const linkMutationRevisionRef = useRef(0);
 
   const invalidateLinkLoads = () => {
@@ -217,7 +223,9 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
     }
   };
 
-  const updateDownloadSetting = async (nextAllowDownloads: boolean) => {
+  const updateLink = async (
+    change: File | { allowDownloads: boolean } | { resetThumbnail: true }
+  ) => {
     if (!projectId || !videoId || !shareUrl) return;
 
     invalidateLinkLoads();
@@ -227,17 +235,15 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
     try {
       const response = await fetch(`/api/projects/${projectId}/videos/${videoId}/share`, {
         method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ allowDownloads: nextAllowDownloads }),
+        headers: { 'Content-Type': change instanceof File ? change.type : 'application/json' },
+        body: change instanceof File ? change : JSON.stringify(change),
       });
       const payload = (await response.json().catch(() => null)) as
         | ShareResponse
         | { error?: string }
         | null;
       if (!response.ok || ('error' in (payload || {}) && payload?.error)) {
-        setError(
-          (payload as { error?: string } | null)?.error || 'Failed to update download setting'
-        );
+        setError((payload as { error?: string } | null)?.error || 'Failed to update review link');
         return;
       }
       const data = (payload as ShareResponse).data;
@@ -246,7 +252,7 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
       setAllowDownloads(!!data.link?.allowDownloads);
       setHasPassword(!!data.link?.hasPassword);
     } catch {
-      setError('Failed to update download setting');
+      setError('Failed to update review link');
     } finally {
       invalidateLinkLoads();
       setSubmitting(false);
@@ -302,6 +308,73 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
                     {copied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
                   </Button>
                 </div>
+                {hasPassword ? (
+                  <p className="flex items-center gap-2 text-sm text-muted-foreground">
+                    <Lock className="size-4 shrink-0" /> Password-protected links hide the preview.
+                  </p>
+                ) : (
+                  <div className="flex flex-col gap-3 rounded-lg border p-3 sm:flex-row sm:items-center">
+                    <div className="flex aspect-video w-full shrink-0 items-center justify-center overflow-hidden rounded-md bg-muted sm:w-36">
+                      {linkActivity?.thumbnailPath &&
+                      failedThumbnail !== linkActivity.thumbnailPath ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={linkActivity.thumbnailPath}
+                          alt="Review link thumbnail"
+                          className="size-full object-contain"
+                          onError={() => setFailedThumbnail(linkActivity.thumbnailPath)}
+                        />
+                      ) : (
+                        <ImageIcon className="size-6 text-muted-foreground" />
+                      )}
+                    </div>
+                    <div className="space-y-2">
+                      <p className="text-sm font-medium">Link preview</p>
+                      <input
+                        ref={imageInput}
+                        type="file"
+                        aria-label="Upload thumbnail"
+                        hidden
+                        accept="image/jpeg,image/png,image/webp"
+                        disabled={submitting}
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          event.target.value = '';
+                          if (!file) return;
+                          if (
+                            !['image/jpeg', 'image/png', 'image/webp'].includes(file.type) ||
+                            file.size > 5 * 1024 * 1024
+                          ) {
+                            setError('Choose a JPEG, PNG or WebP image up to 5 MB.');
+                            return;
+                          }
+                          void updateLink(file);
+                        }}
+                      />
+                      <div className="flex flex-wrap gap-2">
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          disabled={submitting}
+                          onClick={() => imageInput.current?.click()}
+                        >
+                          <ImagePlus className="size-4" />
+                          {linkActivity?.hasCustomThumbnail ? 'Replace image' : 'Upload image'}
+                        </Button>
+                        {linkActivity?.hasCustomThumbnail && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            disabled={submitting}
+                            onClick={() => updateLink({ resetThumbnail: true })}
+                          >
+                            Use video thumbnail
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+                  </div>
+                )}
                 <div className="rounded-lg border p-3 space-y-2">
                   <div className="flex items-center justify-between gap-3">
                     <p className="text-sm font-medium">Link activity</p>
@@ -368,14 +441,14 @@ export default function VideoSharePageClient({ projectId, videoId }: VideoShareP
                     <Button
                       variant={allowDownloads ? 'default' : 'outline'}
                       disabled={submitting || allowDownloads}
-                      onClick={() => updateDownloadSetting(true)}
+                      onClick={() => updateLink({ allowDownloads: true })}
                     >
                       Allow Download
                     </Button>
                     <Button
                       variant={!allowDownloads ? 'default' : 'outline'}
                       disabled={submitting || !allowDownloads}
-                      onClick={() => updateDownloadSetting(false)}
+                      onClick={() => updateLink({ allowDownloads: false })}
                     >
                       Block Download
                     </Button>

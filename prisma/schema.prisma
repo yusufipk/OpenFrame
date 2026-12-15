@@ -778,6 +778,7 @@ model ShareLink {
   
   // Timestamps
   createdAt   DateTime        @default(now())
+  thumbnail     ShareThumbnail?
   firstOpenedAt DateTime?
   lastOpenedAt  DateTime?
   
@@ -788,6 +789,15 @@ model ShareLink {
   @@index([token])
   @@index([token, expiresAt])
   @@map("share_links")
+}
+
+model ShareThumbnail {
+  linkId   String    @id
+  link     ShareLink @relation(fields: [linkId], references: [id], onDelete: Cascade)
+  revision String    @default(uuid())
+  jpeg     Bytes
+
+  @@map("share_thumbnails")
 }
 
 model LiveReviewSession {

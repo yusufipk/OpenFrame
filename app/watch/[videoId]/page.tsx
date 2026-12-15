@@ -1,3 +1,4 @@
+import { shareMetadata } from '@/lib/share-preview';
 import type { Viewport } from 'next';
 import { VideoPageContent } from '@/components/video-page-content';
 import { ShareLinkBootstrap } from '@/components/share-link-bootstrap';
@@ -10,6 +11,13 @@ export const viewport: Viewport = REVIEW_PAGE_VIEWPORT;
 interface WatchPageProps {
   params: Promise<{ videoId: string }>;
   searchParams: Promise<{ shareToken?: string; unlock?: string }>;
+}
+
+export async function generateMetadata({ params, searchParams }: WatchPageProps) {
+  const { shareToken } = await searchParams;
+  return typeof shareToken === 'string' && shareToken
+    ? shareMetadata(shareToken, (await params).videoId)
+    : {};
 }
 
 export default async function WatchPage({ params, searchParams }: WatchPageProps) {

@@ -1,7 +1,10 @@
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { ContentError, contentTransaction } from '@/lib/content-mutations';
 import { checkVideoAccess } from '@/lib/content-access';
-import { randomBytes } from 'crypto';
+import { getPublicOrigin } from '@/lib/request-origin';
+import { previewPath, previewSelect } from '@/lib/share-preview';
+import { readShareThumbnail } from '@/lib/share-thumbnail';
+import { randomBytes, randomUUID } from 'crypto';
 import bcrypt from 'bcryptjs';
 import { NextRequest } from 'next/server';
 import { Prisma } from '@prisma/client';
@@ -34,44 +37,23 @@ async function requireShareManagementAccess(projectId: string, videoId: string, 
   return { error: null, video };
 }
 
-function resolveShareBaseUrl(request: NextRequest): string {
-  const configuredBaseUrl = process.env.NEXTAUTH_URL ?? process.env.NEXT_PUBLIC_APP_URL;
-  const normalizedConfiguredBaseUrl = configuredBaseUrl?.trim();
-
-  if (normalizedConfiguredBaseUrl) {
-    const withProtocol = /^https?:\/\//i.test(normalizedConfiguredBaseUrl)
-      ? normalizedConfiguredBaseUrl
-      : `https://${normalizedConfiguredBaseUrl}`;
-
-    try {
-      return new URL(withProtocol).origin;
-    } catch {
-      // Fallback to request origin when env configuration is invalid.
-    }
-  }
-
-  return request.nextUrl.origin;
-}
-
 function buildShareUrl(request: NextRequest, token: string): string {
-  return new URL(`/s/${encodeURIComponent(token)}`, resolveShareBaseUrl(request)).toString();
+  return new URL(`/s/${encodeURIComponent(token)}`, getPublicOrigin(request)).toString();
 }
 
-function serializeShareLink(
-  request: NextRequest,
-  link: {
-    id: string;
-    token: string;
-    permission: string;
-    allowGuests: boolean;
-    allowDownloads: boolean;
-    expiresAt: Date | null;
-    createdAt: Date;
-    firstOpenedAt: Date | null;
-    lastOpenedAt: Date | null;
-    passwordHash: string | null;
-  } | null
-) {
+const shareSelect = {
+  ...previewSelect,
+  permission: true,
+  allowGuests: true,
+  allowDownloads: true,
+  createdAt: true,
+  firstOpenedAt: true,
+  lastOpenedAt: true,
+} satisfies Prisma.ShareLinkSelect;
+
+type ShareSettings = Prisma.ShareLinkGetPayload<{ select: typeof shareSelect }>;
+
+function serializeShareLink(request: NextRequest, link: ShareSettings | null) {
   if (!link) {
     return { link: null, shareUrl: null };
   }
@@ -88,6 +70,8 @@ function serializeShareLink(
       firstOpenedAt: link.firstOpenedAt,
       lastOpenedAt: link.lastOpenedAt,
       hasPassword: !!link.passwordHash,
+      thumbnailPath: previewPath(link),
+      hasCustomThumbnail: !!link.thumbnail,
     },
     shareUrl: buildShareUrl(request, link.token),
   };
@@ -116,18 +100,7 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
           permission: 'COMMENT',
         },
         orderBy: { createdAt: 'desc' },
-        select: {
-          id: true,
-          token: true,
-          permission: true,
-          allowGuests: true,
-          allowDownloads: true,
-          expiresAt: true,
-          createdAt: true,
-          firstOpenedAt: true,
-          lastOpenedAt: true,
-          passwordHash: true,
-        },
+        select: shareSelect,
       });
     });
 
@@ -172,18 +145,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     const passwordHash = password ? await bcrypt.hash(password, 12) : null;
     const token = randomBytes(12).toString('base64url');
 
-    let link: {
-      id: string;
-      token: string;
-      permission: string;
-      allowGuests: boolean;
-      allowDownloads: boolean;
-      expiresAt: Date | null;
-      createdAt: Date;
-      firstOpenedAt: Date | null;
-      lastOpenedAt: Date | null;
-      passwordHash: string | null;
-    } | null = null;
+    let link: ShareSettings | null = null;
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
         link = await contentTransaction([projectId], async (tx) => {
@@ -212,18 +174,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
                 passwordHash,
                 expiresAt: null,
               },
-              select: {
-                id: true,
-                token: true,
-                permission: true,
-                allowGuests: true,
-                allowDownloads: true,
-                expiresAt: true,
-                createdAt: true,
-                firstOpenedAt: true,
-                lastOpenedAt: true,
-                passwordHash: true,
-              },
+              select: shareSelect,
             });
           }
 
@@ -237,18 +188,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
               allowDownloads,
               passwordHash,
             },
-            select: {
-              id: true,
-              token: true,
-              permission: true,
-              allowGuests: true,
-              allowDownloads: true,
-              expiresAt: true,
-              createdAt: true,
-              firstOpenedAt: true,
-              lastOpenedAt: true,
-              passwordHash: true,
-            },
+            select: shareSelect,
           });
         });
         break;
@@ -301,7 +241,9 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
     const { error } = await requireShareManagementAccess(projectId, videoId, session.user.id);
     if (error) return error;
 
-    const body = await request.json().catch(() => ({}));
+    const type = request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() ?? '';
+    const jpeg = type.startsWith('image/') ? await readShareThumbnail(request, type) : null;
+    const body = jpeg ? {} : await request.json().catch(() => ({}));
     const allowGuests = typeof body?.allowGuests === 'boolean' ? body.allowGuests : undefined;
     const allowDownloads =
       typeof body?.allowDownloads === 'boolean' ? body.allowDownloads : undefined;
@@ -333,6 +275,17 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
         orderBy: { createdAt: 'desc' },
       });
       if (!existing) throw new ContentError(404, 'Share link not found');
+      if (jpeg) {
+        if (existing.passwordHash)
+          throw new ContentError(400, 'Password-protected links hide thumbnails.');
+        await tx.shareThumbnail.upsert({
+          where: { linkId: existing.id },
+          create: { linkId: existing.id, jpeg },
+          update: { jpeg, revision: randomUUID() },
+        });
+      } else if (body?.resetThumbnail === true) {
+        await tx.shareThumbnail.deleteMany({ where: { linkId: existing.id } });
+      }
       return tx.shareLink.update({
         where: { id: existing.id },
         data: {
@@ -347,18 +300,7 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
               }
             : {}),
         },
-        select: {
-          id: true,
-          token: true,
-          permission: true,
-          allowGuests: true,
-          allowDownloads: true,
-          expiresAt: true,
-          createdAt: true,
-          firstOpenedAt: true,
-          lastOpenedAt: true,
-          passwordHash: true,
-        },
+        select: shareSelect,
       });
     });
 

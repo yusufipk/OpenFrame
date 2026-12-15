@@ -25,6 +25,10 @@ function getConfiguredOrigins(): string[] {
  * public origin and fall back to the request origin for local development.
  */
 export function getPublicOrigin(request: NextRequest): string {
+  return configuredPublicOrigin() ?? request.nextUrl.origin;
+}
+
+export function configuredPublicOrigin(): string | null {
   const configured = [process.env.NEXTAUTH_URL, process.env.NEXT_PUBLIC_APP_URL];
 
   for (const value of configured) {
@@ -33,7 +37,7 @@ export function getPublicOrigin(request: NextRequest): string {
     if (origin) return origin;
   }
 
-  return request.nextUrl.origin;
+  return null;
 }
 
 export function getAllowedRequestOrigins(request: NextRequest): Set<string> {

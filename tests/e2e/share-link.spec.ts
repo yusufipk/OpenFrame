@@ -6,6 +6,7 @@
 // nor the password input (components/share-link-unlock.tsx) has a label, an
 // aria-label or an id, and a password input has no ARIA role at all, so there is
 // no getByRole route to either. They are located by placeholder here.
+import sharp from 'sharp';
 import { test, expect, anonTest } from './fixtures';
 
 test('the owner creates a review link and a stranger opens it through the guest gate', async ({
@@ -158,4 +159,75 @@ anonTest('an existing long watch link still opens a shared video', async ({ page
 
   await expect(page).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
   await expect(page.getByRole('heading', { name: 'Welcome to OpenFrame' })).toBeVisible();
+});
+
+test('a crawler sees the selected thumbnail without starting a review', async ({
+  page,
+  seed,
+  seededUser,
+  playwright,
+}, testInfo) => {
+  const seeded = await seed.version(seededUser, { title: 'Harbor at dawn' });
+  await page.goto(`/projects/${seeded.project.id}/videos/${seeded.videoId}/share`);
+  await page.getByRole('button', { name: 'Create Review Link' }).click();
+  const field = page.locator('input[readonly]');
+  const url = await field.inputValue();
+  const visitor = await playwright.request.newContext({ userAgent: 'Twitterbot/1.0' });
+  try {
+    const cardImage = async () => {
+      const html = await (await visitor.get(url)).text();
+      const head = html.split('</head>')[0];
+      expect(head).toContain('property="og:title" content="Harbor at dawn"');
+      const image = head.match(/property="og:image" content="([^"]+)"/)?.[1];
+      expect(image).toMatch(/^https?:\/\//);
+      expect(head).toContain(`name="twitter:image" content="${image}"`);
+      return image!;
+    };
+    const automatic = await cardImage();
+    const redirect = await visitor.get(automatic, { maxRedirects: 0 });
+    expect(redirect.status()).toBe(302);
+    expect(redirect.headers().location).toBe(
+      'https://img.youtube.com/vi/dQw4w9WgXcQ/hqdefault.jpg'
+    );
+    const png = await sharp(
+      Buffer.from(
+        '<svg width="640" height="360" xmlns="http://www.w3.org/2000/svg"><rect width="640" height="360" fill="#ffad70"/><circle cx="385" cy="177" r="78" fill="#fff3bd"/><path d="M0 130L245 220L640 145V360H0Z" fill="#346776"/><path d="M0 245L640 222V360H0Z" fill="#183447"/></svg>'
+      )
+    )
+      .png()
+      .toBuffer();
+    await page
+      .getByLabel('Upload thumbnail')
+      .setInputFiles({ name: 'harbor.png', mimeType: 'image/png', buffer: png });
+    const reset = page.getByRole('button', { name: 'Use video thumbnail' });
+    await expect(reset).toBeVisible();
+    await page.reload();
+    await expect(reset).toBeVisible();
+    await expect(page.getByAltText('Review link thumbnail')).toHaveJSProperty('naturalWidth', 640);
+    const custom = await cardImage();
+    expect(custom).not.toBe(automatic);
+    const response = await visitor.get(custom);
+    expect(response.status()).toBe(200);
+    expect(response.headers()['content-type']).toBe('image/jpeg');
+    expect(await sharp(await response.body()).metadata()).toMatchObject({
+      width: 640,
+      height: 360,
+    });
+    await page.getByRole('button', { name: 'Refresh activity' }).click();
+    await expect(page.getByText('No opens recorded yet')).toBeVisible();
+    await expect(page.getByAltText('Review link thumbnail')).toHaveJSProperty('naturalWidth', 640);
+    for (const width of [1440, 390]) {
+      await page.setViewportSize({ width, height: 1000 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
+        width
+      );
+      await page.screenshot({ path: testInfo.outputPath(`share-${width}.png`), fullPage: true });
+    }
+    await reset.click();
+    await expect(reset).toHaveCount(0);
+    expect(await cardImage()).toBe(automatic);
+    expect((await visitor.get(custom)).status()).toBe(404);
+  } finally {
+    await visitor.dispose();
+  }
 });

@@ -97,6 +97,14 @@ async function applyAcquisitionCookies(
 }
 
 export async function proxy(request: NextRequest) {
+  // Server components have no NextRequest. Overwrite any client-supplied value
+  // so the share card has the same fallback origin as the link creation API.
+  if (
+    request.nextUrl.pathname.startsWith('/s/') ||
+    request.nextUrl.pathname.startsWith('/watch/')
+  ) {
+    request.headers.set('x-openframe-share-origin', request.nextUrl.origin);
+  }
   const response = NextResponse.next({ request });
   response.headers.set('Content-Security-Policy', buildContentSecurityPolicy());
   await applyAcquisitionCookies(request, response);
