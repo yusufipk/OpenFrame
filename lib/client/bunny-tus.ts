@@ -9,8 +9,16 @@ const REQUEST_IDLE_MS = 60_000;
 function watchBunnyRequest(request: HttpRequest): void {
   const xhr: XMLHttpRequest = request.getUnderlyingObject();
   const send = request.send.bind(request);
+  const abort = request.abort.bind(request);
+  // tus awaits the hook before dispatch. An unsent XHR emits no abort event.
+  let cancelled = false;
+  request.abort = () => {
+    cancelled = true;
+    return abort();
+  };
   request.send = (body) => {
-    let timer: ReturnType<typeof setTimeout>;
+    if (cancelled) return Promise.reject(new Error('Upload cancelled'));
+    let timer: ReturnType<typeof setTimeout> | undefined;
     let sent = 0;
     const controller = new AbortController();
     return new Promise<HttpResponse>((resolve, reject) => {

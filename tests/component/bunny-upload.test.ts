@@ -16,15 +16,24 @@ function respond(xhr: XMLHttpRequest, status: number, headers: Record<string, st
   xhr.dispatchEvent(new ProgressEvent('loadend'));
 }
 
-async function startUpload() {
+function progress(xhr: XMLHttpRequest, loaded: number) {
+  xhr.upload.dispatchEvent(
+    new ProgressEvent('progress', { lengthComputable: true, loaded, total: 4 })
+  );
+}
+
+async function startCreation() {
   const sent: XMLHttpRequest[] = [];
   const open = vi.spyOn(XMLHttpRequest.prototype, 'open');
-  vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (this: XMLHttpRequest) {
+  const send = vi.spyOn(XMLHttpRequest.prototype, 'send').mockImplementation(function (
+    this: XMLHttpRequest
+  ) {
     sent.push(this);
   });
   const abort = vi.spyOn(XMLHttpRequest.prototype, 'abort').mockImplementation(function (
     this: XMLHttpRequest
   ) {
+    if (!sent.includes(this)) return;
     this.dispatchEvent(new ProgressEvent('abort'));
     this.dispatchEvent(new ProgressEvent('loadend'));
   });
@@ -38,10 +47,15 @@ async function startUpload() {
   pinToCreatedUpload(upload);
   upload.start();
   await vi.advanceTimersByTimeAsync(0);
-  respond(sent[0], 201, { Location: uploadUrl });
+  return { upload, sent, send, open, abort, onSuccess, onError };
+}
+
+async function startUpload() {
+  const state = await startCreation();
+  respond(state.sent[0], 201, { Location: uploadUrl });
   await vi.advanceTimersByTimeAsync(0);
-  expect(open.mock.calls.map(([method]) => method)).toEqual(['POST', 'PATCH']);
-  return { upload, sent, open, abort, onSuccess, onError };
+  expect(state.open.mock.calls.map(([method]) => method)).toEqual(['POST', 'PATCH']);
+  return state;
 }
 
 describe('Bunny upload idle timeout', () => {
@@ -57,14 +71,15 @@ describe('Bunny upload idle timeout', () => {
   it('checks the same upload after a missing final response without resending completed bytes', async () => {
     const { sent, open, abort, onSuccess, onError } = await startUpload();
     await vi.advanceTimersByTimeAsync(45_000);
-    sent[1].upload.dispatchEvent(
-      new ProgressEvent('progress', { lengthComputable: true, loaded: 4, total: 4 })
-    );
-    await vi.advanceTimersByTimeAsync(59_999);
+    progress(sent[1], 4);
+    await vi.advanceTimersByTimeAsync(30_000);
+    progress(sent[1], 4);
+    await vi.advanceTimersByTimeAsync(29_999);
     expect(abort).not.toHaveBeenCalled();
     expect(onSuccess).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(2);
+    await vi.advanceTimersByTimeAsync(1);
     expect(abort).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1);
     expect(open).toHaveBeenLastCalledWith('HEAD', uploadUrl, true);
     respond(sent[2], 200, { 'Upload-Offset': '4', 'Upload-Length': '4' });
     await vi.advanceTimersByTimeAsync(120_000);
@@ -75,7 +90,7 @@ describe('Bunny upload idle timeout', () => {
   });
 
   it('retries a silent offset check and resumes only the missing bytes', async () => {
-    const { sent, open, onSuccess } = await startUpload();
+    const { sent, send, open, abort, onSuccess, onError } = await startUpload();
     await vi.advanceTimersByTimeAsync(123_001);
     expect(open.mock.calls.slice(2)).toEqual([
       ['HEAD', uploadUrl, true],
@@ -90,6 +105,55 @@ describe('Bunny upload idle timeout', () => {
     await vi.advanceTimersByTimeAsync(120_000);
     expect(onSuccess).toHaveBeenCalledOnce();
     expect(sent).toHaveLength(5);
+    expect(abort).toHaveBeenCalledTimes(2);
+    expect(onError).not.toHaveBeenCalled();
+    vi.useRealTimers();
+    const reader = new FileReader();
+    const read = new Promise((resolve, reject) => {
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => reject(reader.error);
+    });
+    reader.readAsText(send.mock.calls[4][0] as Blob);
+    expect(await read).toBe('ta');
+  });
+
+  it('allows a slow request and ignores late progress after completion', async () => {
+    const { sent, abort, onSuccess } = await startUpload();
+    for (const loaded of [1, 2, 3]) {
+      await vi.advanceTimersByTimeAsync(45_000);
+      progress(sent[1], loaded);
+    }
+    respond(sent[1], 204, { 'Upload-Offset': '4' });
+    await vi.advanceTimersByTimeAsync(0);
+    progress(sent[1], 4);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(onSuccess).toHaveBeenCalledOnce();
+    expect(abort).not.toHaveBeenCalled();
+    expect(sent).toHaveLength(2);
+  });
+
+  it('reports a stall after bounded creation retries even if abort emits no event', async () => {
+    const { open, abort, onError, onSuccess } = await startCreation();
+    abort.mockImplementationOnce(() => {});
+    await vi.advanceTimersByTimeAsync(900_000);
+    expect(open.mock.calls.map(([method]) => method)).toEqual(Array(8).fill('POST'));
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).toHaveBeenCalledOnce();
+    expect(onError.mock.calls[0][0].causingError.message).toBe('Bunny upload request stalled');
+  });
+
+  it('honors cancellation between the request hook and dispatch', async () => {
+    const { upload, sent, abort, onSuccess, onError } = await startCreation();
+    upload.options.onBeforeRequest = (request) => {
+      BUNNY_TUS_OPTIONS.onBeforeRequest(request);
+      void upload.abort();
+    };
+    respond(sent[0], 201, { Location: uploadUrl });
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(abort).toHaveBeenCalledOnce();
+    expect(sent).toHaveLength(1);
+    expect(onSuccess).not.toHaveBeenCalled();
+    expect(onError).not.toHaveBeenCalled();
   });
 
   it('does not resume an upload the user cancelled', async () => {
