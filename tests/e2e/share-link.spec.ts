@@ -213,7 +213,9 @@ test('a crawler sees the selected thumbnail without starting a review', async ({
       width: 640,
       height: 360,
     });
+    await page.getByRole('button', { name: 'Refresh activity' }).click();
     await expect(page.getByText('No opens recorded yet')).toBeVisible();
+    await expect(page.getByAltText('Review link thumbnail')).toHaveJSProperty('naturalWidth', 640);
     for (const width of [1440, 390]) {
       await page.setViewportSize({ width, height: 1000 });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(

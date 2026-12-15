@@ -5,7 +5,9 @@ import { cache } from 'react';
 import { signBunnyVideoFileUrl } from '@/lib/bunny-cdn-token';
 import { db } from '@/lib/db';
 import { SAFE_IMAGE_PROXY_PATH } from '@/lib/image-upload-validation';
-import { getSiteUrl, seoConfig } from '@/lib/seo';
+import { headers } from 'next/headers';
+import { configuredPublicOrigin } from '@/lib/request-origin';
+import { seoConfig } from '@/lib/seo';
 import { validateShareLinkAccess } from '@/lib/share-links';
 import { youtubeProvider } from '@/lib/video-providers/youtube';
 
@@ -101,7 +103,9 @@ export async function shareMetadata(token: string, videoId?: string): Promise<Me
   if (!share?.unlocked || (videoId !== undefined && share.videoId !== videoId)) return base;
 
   const { title, link } = share;
-  const images = [new URL(previewPath(link) ?? seoConfig.ogImage, getSiteUrl()).href];
+  const origin = configuredPublicOrigin() ?? (await headers()).get('x-openframe-share-origin');
+  if (!origin) return base;
+  const images = [new URL(previewPath(link) ?? seoConfig.ogImage, origin).href];
   const description = 'Open this review on OpenFrame.';
   return {
     ...base,

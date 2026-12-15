@@ -50,6 +50,16 @@ afterEach(() => {
 });
 
 describe('proxy', () => {
+  it('passes the server origin to share pages even without a configured site URL', async () => {
+    const request = documentRequest('https://reviews.example.test/s/test', {
+      headers: { 'x-openframe-share-origin': 'https://spoof.example.test' },
+    });
+    const response = await proxy(request);
+    expect(response.headers.get('x-middleware-request-x-openframe-share-origin')).toBe(
+      'https://reviews.example.test'
+    );
+  });
+
   it('always sets the content security policy', async () => {
     vi.stubEnv('OPENFRAME_ENABLE_ANALYTICS', 'false');
 

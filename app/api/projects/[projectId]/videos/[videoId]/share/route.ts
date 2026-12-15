@@ -1,6 +1,7 @@
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { ContentError, contentTransaction } from '@/lib/content-mutations';
 import { checkVideoAccess } from '@/lib/content-access';
+import { getPublicOrigin } from '@/lib/request-origin';
 import { previewPath, previewSelect } from '@/lib/share-preview';
 import { readShareThumbnail } from '@/lib/share-thumbnail';
 import { randomBytes, randomUUID } from 'crypto';
@@ -36,27 +37,8 @@ async function requireShareManagementAccess(projectId: string, videoId: string, 
   return { error: null, video };
 }
 
-function resolveShareBaseUrl(request: NextRequest): string {
-  const configuredBaseUrl = process.env.NEXTAUTH_URL ?? process.env.NEXT_PUBLIC_APP_URL;
-  const normalizedConfiguredBaseUrl = configuredBaseUrl?.trim();
-
-  if (normalizedConfiguredBaseUrl) {
-    const withProtocol = /^https?:\/\//i.test(normalizedConfiguredBaseUrl)
-      ? normalizedConfiguredBaseUrl
-      : `https://${normalizedConfiguredBaseUrl}`;
-
-    try {
-      return new URL(withProtocol).origin;
-    } catch {
-      // Fallback to request origin when env configuration is invalid.
-    }
-  }
-
-  return request.nextUrl.origin;
-}
-
 function buildShareUrl(request: NextRequest, token: string): string {
-  return new URL(`/s/${encodeURIComponent(token)}`, resolveShareBaseUrl(request)).toString();
+  return new URL(`/s/${encodeURIComponent(token)}`, getPublicOrigin(request)).toString();
 }
 
 const shareSelect = {
