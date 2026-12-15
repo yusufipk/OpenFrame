@@ -102,6 +102,7 @@ export default function NewVideoPageClient({
   });
   const isUploadingFile = isLoading && uploadMode === 'file';
   const isMultiFileUpload = selectedFiles.length > 1;
+  const uploadingFile = isUploadingFile ? selectedFiles[Math.max(0, currentUploadIndex - 1)] : null;
   const leaveWarningMessage =
     'A file upload is in progress. Leaving this page will interrupt it. Do you want to leave?';
 
@@ -812,11 +813,9 @@ export default function NewVideoPageClient({
               </p>
             )}
 
-            {isUploadingFile &&
-              selectedFiles[Math.max(0, currentUploadIndex - 1)] &&
-              !isImageFile(selectedFiles[Math.max(0, currentUploadIndex - 1)]) && (
-                <LocalUploadPreview file={selectedFiles[Math.max(0, currentUploadIndex - 1)]} />
-              )}
+            {uploadingFile && !isImageFile(uploadingFile) && (
+              <LocalUploadPreview file={uploadingFile} />
+            )}
             {uploadStatus && (
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground">{uploadStatus}</p>

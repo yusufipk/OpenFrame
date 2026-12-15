@@ -225,14 +225,15 @@ export function useVideoPlayer({
   // back to the renditions.
   // A remembered Original only opens the original where the viewer may download the
   // project's media; elsewhere it acts as Auto until Original is picked on this page.
-  const [originalPickedHere, setOriginalPickedHere] = useState(false);
+  const [originalPickedFor, setOriginalPickedFor] = useState<string | null>(null);
+  const originalPickedHere = originalPickedFor !== null && originalPickedFor === activeVersionId;
   // Bumped to load the original again after it failed for a reason other than decoding.
   const [originalRetryNonce, setOriginalRetryNonce] = useState(0);
   const effectiveSourcePreference: 'auto' | 'original' =
     bunnySourcePreference === 'original' && !autoOriginalAllowed && !originalPickedHere
       ? 'auto'
       : bunnySourcePreference;
-  const [previewSource, setPreviewSource] = useState<'local' | 'server' | null>(null);
+  const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [activeBunnySource, setActiveBunnySource] = useState<'hls' | 'original'>('hls');
   const [autoPlaysOriginal, setAutoPlaysOriginal] = useState(false);
   const bunnySwitchToHlsRef = useRef<(() => void) | null>(null);
@@ -401,7 +402,7 @@ export function useVideoPlayer({
     const versionChanged = previousVersionKeyRef.current !== currentVersionKey;
     previousVersionKeyRef.current = currentVersionKey;
     if (versionChanged) bunnySourceSwitchResumeRef.current = null;
-    setPreviewSource(null);
+    setIsLocalPreview(false);
 
     setIsReady(false);
     setBunnyPlaybackState('none');
@@ -591,6 +592,7 @@ export function useVideoPlayer({
           hlsInstance = null;
           videoEl.removeAttribute('src');
           videoEl.load();
+          setActiveBunnySource('hls');
           setQualityOptions([]);
           setSelectedQualityLevel(-1);
           setAutoPlaysOriginal(false);
@@ -599,12 +601,11 @@ export function useVideoPlayer({
           stopPreview = startReviewPreview({
             video: videoEl,
             versionId: activeVersionId,
-            useHlsJs,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
-            onSource: (source) => {
-              setPreviewSource(source);
-              if (!source) setIsReady(false);
+            onLocal: (active) => {
+              setIsLocalPreview(active);
+              if (!active) setIsReady(false);
             },
             onReady: () => {
               if (destroyed) return;
@@ -616,7 +617,7 @@ export function useVideoPlayer({
               }
               stopPreview?.();
               stopPreview = undefined;
-              setPreviewSource(null);
+              setIsLocalPreview(false);
               setVideoDuration(0);
               cachedDuration = 0;
               setIsReady(false);
@@ -874,7 +875,9 @@ export function useVideoPlayer({
 
             hls.on(Hls.Events.MEDIA_ATTACHED, () => {
               if (!destroyed && hlsInstance === hls) {
-                hls.loadSource(getRetryUrl(currentPlaylistUrl()));
+                hls.loadSource(
+                  retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl()
+                );
               }
             });
 
@@ -935,7 +938,7 @@ export function useVideoPlayer({
               }
             });
           } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-            videoEl.src = getRetryUrl(currentPlaylistUrl());
+            videoEl.src = retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl();
             videoEl.load();
           } else {
             setBunnyPlaybackState('error');
@@ -977,8 +980,8 @@ export function useVideoPlayer({
         };
         bunnySwitchToHlsRef.current = leaveOriginalForHls;
 
-        // Auto checks the size first: the length alone says nothing about a 4K ProRes
-        // source, and Bunny exposes Content-Length to cross-origin requests.
+        // Auto and a remembered Original both need a size check. Only an
+        // explicit choice on this version can open an oversized original.
         const startAutoOriginal = () => {
           fetch(currentOriginalUrl(), { method: 'HEAD' })
             .then((response) =>
@@ -1003,13 +1006,13 @@ export function useVideoPlayer({
         };
 
         if (
-          effectiveSourcePreference === 'auto' &&
+          (effectiveSourcePreference === 'auto' || !originalPickedHere) &&
           activeVersionId &&
           localReviewFile(activeVersionId)
         ) {
           waitForStream();
         } else if (sourceMode === 'original' && bunnyOriginalUrl) {
-          if (isAutoOriginal) {
+          if (isAutoOriginal || !originalPickedHere) {
             startAutoOriginal();
           } else {
             setActiveBunnySource('original');
@@ -1240,6 +1243,7 @@ export function useVideoPlayer({
     canInitializePlayer,
     formatBunnyQualityLabel,
     effectiveSourcePreference,
+    originalPickedHere,
     originalRetryNonce,
     autoOriginalAllowed,
     hlsRef,
@@ -1677,7 +1681,7 @@ export function useVideoPlayer({
 
       if (level === -2) {
         writeStoredQualityPreference({ mode: 'original' });
-        setOriginalPickedHere(true);
+        setOriginalPickedFor(activeVersionId);
         preferredHeightRef.current = null;
         skipAutoOriginalRef.current = false;
         if (effectiveSourcePreference === 'original') {
@@ -1754,6 +1758,7 @@ export function useVideoPlayer({
       activeBunnySource,
       activeProviderId,
       effectiveSourcePreference,
+      activeVersionId,
       hlsRef,
       isPlaying,
       playerRef,
@@ -1880,9 +1885,8 @@ export function useVideoPlayer({
     currentTime,
     setCurrentTime,
     videoDuration,
-    // An event playlist grows as the encoder runs. Its current end is not the cut length.
-    durationVersionId: previewSource === 'server' ? null : durationMeasurement.versionId,
-    previewSource,
+    durationVersionId: durationMeasurement.versionId,
+    isLocalPreview,
     setVideoDuration,
     isPlaying,
     isLoopEnabled,

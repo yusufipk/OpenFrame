@@ -19,7 +19,7 @@ export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
     date: '2026-12-15',
     title: 'Start reviewing during processing',
     description:
-      'Preview supported files as they upload. On large cuts, you can start with a lighter preview and keep your place when streaming is ready.',
+      'Watch supported files as they upload. Stay in the same tab to keep watching locally until the stream takes over at your playhead.',
   },
   {
     date: '2026-10-29',

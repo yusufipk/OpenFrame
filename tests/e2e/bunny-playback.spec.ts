@@ -136,6 +136,24 @@ const qualityButton = (page: Page) => page.getByRole('button', { name: /^Quality
 
 test.setTimeout(90_000);
 
+test('a remembered Original never downloads a huge cut without a fresh choice', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  await page.addInitScript(() =>
+    window.localStorage.setItem('openframe:playback-quality', '{"mode":"original"}')
+  );
+  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  await openVideo(page, seeded.project.id, seeded.videoId);
+  await expect.poll(() => firstSegmentRendition(requests)).toBe('1080p');
+  expect(requests).not.toContain('original');
+  await qualityButton(page).click();
+  await page.getByRole('menuitem', { name: 'Original', exact: true }).click();
+  await expect.poll(() => requests.includes('original')).toBe(true);
+});
+
 test('a missing playlist never starts a huge download and recovers in the same tab', async ({
   page,
   seed,
@@ -158,68 +176,6 @@ test('a missing playlist never starts a huge download and recovers in the same t
   expect(requests).not.toContain('original');
   ready = true;
   await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
-  expect(requests).not.toContain('original');
-});
-
-test('a growing review stream switches to Bunny at the paused playhead', async ({
-  page,
-  seed,
-  seededUser,
-}) => {
-  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
-  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
-  let ready = false;
-  let previews = 0;
-  let pending = 0;
-  let durationWrites = 0;
-  page.on('request', (req) => {
-    if (req.method() === 'PATCH' && req.url().endsWith('/versions/' + seeded.versionId))
-      durationWrites++;
-  });
-  await page.route('**/playlist.m3u8*', async (route) => {
-    if (ready) return route.fallback();
-    pending++;
-    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
-  });
-  await page.route('**/versions/' + seeded.versionId + '/playback?preview=*', async (route) => {
-    const file = new URL(route.request().url()).searchParams.get('preview')!;
-    if (file === 'status') return route.fulfill({ json: { data: { available: true, ready } } });
-    if (file === 'index.m3u8')
-      return route.fulfill({
-        contentType: 'application/vnd.apple.mpegurl',
-        body: fs
-          .readFileSync(path.join(HLS_DIR, 'video.m3u8'), 'utf8')
-          .replace('VOD', 'EVENT')
-          .replace('#EXT-X-ENDLIST', '')
-          .replaceAll('video', '?preview=part'),
-      });
-    if (!/^part[012]\.ts$/.test(file)) return route.abort();
-    previews++;
-    await route.fulfill({
-      contentType: 'video/mp2t',
-      body: fs.readFileSync(
-        path.join(HLS_DIR, file.replace('part', 'video').replace('.ts', '.mpegts'))
-      ),
-    });
-  });
-  await openVideo(page, seeded.project.id, seeded.videoId);
-  const video = page.locator('video');
-  await expect
-    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).readyState))
-    .toBeGreaterThanOrEqual(2);
-  await expect(qualityButton(page)).toHaveText('Quality Preview');
-  expect(previews).toBeGreaterThan(0);
-  expect(pending).toBeGreaterThan(0);
-  expect(durationWrites).toBe(0);
-  await video.evaluate((el) => {
-    (el as HTMLVideoElement).currentTime = 2.5;
-  });
-  ready = true;
-  await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
-  await expect
-    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
-    .toBeCloseTo(2.5, 1);
-  expect(await video.evaluate((el) => (el as HTMLVideoElement).paused)).toBe(true);
   expect(requests).not.toContain('original');
 });
 

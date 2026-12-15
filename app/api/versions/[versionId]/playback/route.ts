@@ -1,4 +1,4 @@
-import { queueBunnyReview, reviewResponse } from '@/lib/bunny-review';
+import { waitForBunny } from '@/lib/bunny-ready';
 import { NextRequest } from 'next/server';
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
@@ -21,8 +21,7 @@ type RouteParams = { params: Promise<{ versionId: string }> };
 // the download route stays the gate for saving files and for egress accounting.
 async function handleGet(request: NextRequest, { params }: RouteParams) {
   try {
-    const preview = request.nextUrl.searchParams.get('preview');
-    const limited = await rateLimit(request, preview ? 'review-preview' : 'media-playback');
+    const limited = await rateLimit(request, 'media-playback');
     if (limited) return limited;
 
     const session = await getSession();
@@ -32,8 +31,6 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       where: { id: versionId },
       select: {
         providerId: true,
-        sizeBytes: true,
-        createdAt: true,
         videoId: true,
         video: { select: { id: true, projectId: true } },
       },
@@ -65,15 +62,11 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       return apiErrors.badRequest('Playback URLs are issued for Bunny versions only');
     }
 
-    if (
-      preview === 'status' &&
-      access.canEdit &&
-      Date.now() - version.createdAt.getTime() < 6 * 3600_000
-    ) {
-      // An editor reopening a recent upload can recover a job lost on restart.
-      queueBunnyReview(version.videoId, version.sizeBytes);
+    if (request.nextUrl.searchParams.get('wait') === 'ready') {
+      const listening = Boolean(process.env.BUNNY_STREAM_READ_ONLY_KEY?.trim());
+      const ready = listening && (await waitForBunny(version.videoId, request.signal));
+      return withCacheControl(successResponse({ listening, ready }), 'private, no-store');
     }
-    if (preview) return await reviewResponse(version.videoId, preview);
 
     const signed = signBunnyVideoDirectory(version.videoId);
     if (!signed) return apiErrors.notFound('Playback');

@@ -5,8 +5,7 @@
 // come from a malformed request, it is paired with a success on the same fixture,
 // so the 404 or 403 can only have come from the access check.
 
-import { existsSync, readFileSync } from 'node:fs';
-import { queueBunnyReview, notifyBunnyReady } from '@/lib/bunny-review';
+import { notifyBunnyReady } from '@/lib/bunny-ready';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { VideoAssetKind, VideoAssetProvider } from '@prisma/client';
 import { db } from '@/lib/db';
@@ -85,80 +84,31 @@ afterEach(() => {
 });
 
 describe('GET /api/versions/[versionId]/playback', () => {
-  it('gates preview availability on the same private version as playback', async () => {
-    const { version, owner } = await seedBunnyVersion();
-    const get = () =>
+  it('only wakes an authorized viewer for their own version', async () => {
+    const { version, owner, bunnyId } = await seedBunnyVersion();
+    vi.stubEnv('BUNNY_STREAM_READ_ONLY_KEY', 'fixture');
+    const wait = () =>
       callRoute(
         versionPlayback,
-        apiRequest('/api/versions/' + version.id + '/playback?preview=status'),
+        apiRequest('/api/versions/' + version.id + '/playback?wait=ready'),
         { versionId: version.id }
       );
     signedOut();
-    expect((await get()).status).toBe(404);
+    expect((await wait()).status).toBe(404);
     signedInAs(await createUser());
-    expect((await get()).status).toBe(404);
+    expect((await wait()).status).toBe(404);
     signedInAs(owner);
-    const allowed = await get();
-    expect(allowed.status).toBe(200);
-    expect(await readData(allowed)).toEqual({ available: false, ready: false });
-    expect(await db.videoVersion.count({ where: { id: version.id } })).toBe(1);
-  });
-
-  it.skipIf(!existsSync('/usr/bin/ffmpeg') || !existsSync('/usr/bin/prlimit'))(
-    'serves real preview segments only to authorized reviewers and queues a source once',
-    async () => {
-      const { version, owner, bunnyId } = await seedBunnyVersion();
-      const get = (file: string) =>
-        callRoute(
-          versionPlayback,
-          apiRequest('/api/versions/' + version.id + '/playback', {
-            searchParams: { preview: file },
-          }),
-          { versionId: version.id }
-        );
-      vi.stubEnv('OPENFRAME_BUNNY_PREVIEWS', 'true');
-      const size = BigInt(200000000);
-      const source = readFileSync('tests/fixtures/bunny-hls/long-original.mp4');
-      let reads = 0;
-      let ready = false;
-      vi.stubGlobal(
-        'fetch',
-        vi.fn(async (input: string, init: RequestInit) => {
-          if (init.method === 'HEAD') return new Response(null, { status: ready ? 200 : 404 });
-          reads++;
-          return new Response(source, { headers: { 'content-length': size.toString() } });
-        })
-      );
-      try {
-        signedInAs(owner);
-        queueBunnyReview(bunnyId, size);
-        queueBunnyReview(bunnyId, size);
-        await vi.waitFor(async () => expect((await get('index.m3u8')).status).toBe(200), {
-          timeout: 8000,
-          interval: 150,
-        });
-        expect(reads).toBe(1);
-        const playlist = await (await get('index.m3u8')).text();
-        expect(playlist).toContain('?preview=part0.ts');
-        expect(playlist).not.toContain('bcdn_token');
-        expect((await get('../index.m3u8')).status).toBe(404);
-        signedOut();
-        expect((await get('part0.ts')).status).toBe(404);
-        signedInAs(await createUser());
-        expect((await get('part0.ts')).status).toBe(404);
-        signedInAs(owner);
-        const segment = await get('part0.ts');
-        expect(segment.headers.get('cache-control')).toContain('no-store');
-        expect(segment.headers.get('content-type')).toBe('video/mp2t');
-        expect(new Uint8Array(await segment.arrayBuffer())[0]).toBe(0x47);
-        ready = true;
-        notifyBunnyReady(bunnyId);
-        expect(await readData(await get('status'))).toEqual({ available: true, ready: true });
-      } finally {
-        vi.unstubAllGlobals();
-      }
+    const interval = setInterval(() => notifyBunnyReady(bunnyId), 50);
+    try {
+      const allowed = await wait();
+      expect(allowed.status).toBe(200);
+      expect(allowed.headers.get('cache-control')).toContain('no-store');
+      expect(await readData(allowed)).toEqual({ listening: true, ready: true });
+      expect(await db.videoVersion.count({ where: { id: version.id } })).toBe(1);
+    } finally {
+      clearInterval(interval);
     }
-  );
+  });
 
   it('refuses an anonymous caller without saying whether the version exists', async () => {
     const fixture = await seedBunnyVersion();

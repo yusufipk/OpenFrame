@@ -446,7 +446,7 @@ export function VideoPageContent({
     setCurrentTime,
     videoDuration,
     durationVersionId,
-    previewSource,
+    isLocalPreview,
     isPlaying,
     isLoopEnabled,
     isMuted,
@@ -639,11 +639,11 @@ export function VideoPageContent({
   }, [videoDuration, activeVersion?.duration]);
 
   const selectedQualityLabel = useMemo(() => {
-    if (previewSource) return previewSource === 'local' ? 'Local' : 'Preview';
+    if (isLocalPreview) return 'Local';
     if (selectedQualityLevel === -2) return 'Original';
     if (selectedQualityLevel === -1) return autoPlaysOriginal ? 'Auto (Original)' : 'Auto';
     return qualityOptions.find((option) => option.level === selectedQualityLevel)?.label ?? 'Auto';
-  }, [autoPlaysOriginal, previewSource, qualityOptions, selectedQualityLevel]);
+  }, [autoPlaysOriginal, isLocalPreview, qualityOptions, selectedQualityLevel]);
 
   useEffect(() => {
     if (!activeVersionId || mode !== 'dashboard') return;

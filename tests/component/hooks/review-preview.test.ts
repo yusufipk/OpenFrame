@@ -7,7 +7,7 @@ describe('review preview', () => {
   const file = new File(['video'], 'cut.mov');
   const manifest = 'https://example.org/playlist.m3u8';
   const onReady = vi.fn();
-  const onSource = vi.fn();
+  const onLocal = vi.fn();
   let stop: (() => void) | undefined;
   let ready = false;
   beforeEach(() => {
@@ -29,7 +29,7 @@ describe('review preview', () => {
           return ready
             ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
             : new Response('', { status: 404 });
-        return Response.json({ data: { available: true, ready } });
+        return Response.json({ data: { listening: false, ready } });
       })
     );
   });
@@ -47,10 +47,9 @@ describe('review preview', () => {
     stop = startReviewPreview({
       video,
       versionId,
-      useHlsJs: false,
       playlist: () => manifest,
       refresh: vi.fn(),
-      onSource,
+      onLocal,
       onReady,
     });
     return video;
@@ -63,19 +62,24 @@ describe('review preview', () => {
     expect(video.src).toBe('blob:local');
     expect(onReady).not.toHaveBeenCalled();
     ready = true;
-    await vi.advanceTimersByTimeAsync(4000);
+    await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
     expect(localReviewFile('v1')).toBeUndefined();
     stop?.();
     expect(revoke).toHaveBeenCalledWith('blob:local');
   });
 
-  it('uses the server preview if a local cut has no decodable picture', async () => {
+  it('waits for Bunny when a local cut has no decodable picture', async () => {
     rememberLocalReview('v1', file);
     const video = open('v1');
     video.dispatchEvent(new Event('loadedmetadata'));
     await vi.advanceTimersByTimeAsync(0);
-    expect(video.src).toContain('/api/versions/v1/playback?preview=index.m3u8');
+    expect(video.getAttribute('src')).toBeNull();
+    expect(onLocal).toHaveBeenLastCalledWith(false);
+    expect(onReady).not.toHaveBeenCalled();
+    ready = true;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(onReady).toHaveBeenCalledOnce();
     expect(localReviewFile('v1')).toBeUndefined();
     expect(revoke).toHaveBeenCalledWith('blob:local');
   });
@@ -87,7 +91,7 @@ describe('review preview', () => {
     stop?.();
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).not.toHaveBeenCalled();
-    expect(onSource).not.toHaveBeenCalled();
+    expect(onLocal).not.toHaveBeenCalled();
     expect(video.getAttribute('src')).toBeNull();
     expect(localReviewFile('v1')).toBe(file);
   });

@@ -2,7 +2,7 @@ import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { apiErrors, successResponse } from '@/lib/api-response';
 import { isBunnyVideoId } from '@/lib/bunny-cdn-token';
-import { notifyBunnyReady } from '@/lib/bunny-review';
+import { notifyBunnyReady } from '@/lib/bunny-ready';
 
 export async function POST(request: NextRequest) {
   const key = process.env.BUNNY_STREAM_READ_ONLY_KEY?.trim();
@@ -38,8 +38,7 @@ export async function POST(request: NextRequest) {
     if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return apiErrors.unauthorized();
     const event = JSON.parse(raw.toString('utf8'));
     if (String(event?.VideoLibraryId) !== library) return apiErrors.forbidden();
-    // The only effect is an idempotent probe of an already queued upload.
-    // Replays cannot enqueue work or grant access to media.
+    // Replays only wake a pending playlist check and never grant access.
     if (
       event.IsLiveStreamWebhook === false &&
       typeof event.VideoGuid === 'string' &&

@@ -1,123 +1,106 @@
-import Hls from 'hls.js';
 import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { versionPlaybackEndpoint } from './use-bunny-playback-source';
 import { parseMasterPlaylistLevels } from './quality-preference';
 
-type Preview = 'local' | 'server';
-
-// Only one source owns the video element. Probe the master independently so
-// a missing manifest never interrupts a working preview.
 export function startReviewPreview({
   video,
   versionId,
-  useHlsJs,
   playlist,
   refresh,
-  onSource,
+  onLocal,
   onReady,
 }: {
   video: HTMLVideoElement;
   versionId: string;
-  useHlsJs: boolean;
   playlist: () => string;
   refresh: () => void;
-  onSource: (type: Preview | null) => void;
+  onLocal: (playing: boolean) => void;
   onReady: () => void;
 }) {
-  const endpoint = versionPlaybackEndpoint(versionId);
   const file = localReviewFile(versionId);
   let url: string | undefined;
-  let hls: Hls | undefined;
-  let source: Preview | null = null;
-  let stopped = false;
   let timer: ReturnType<typeof setTimeout>;
-  let nextProbe = 0;
-  let nextPreview = 0;
+  let notificationTimer: ReturnType<typeof setTimeout>;
+  let checking = false;
+  let checkAgain = false;
   const controller = new AbortController();
+  const { signal } = controller;
 
   function release() {
-    hls?.destroy();
-    hls = undefined;
     if (url) URL.revokeObjectURL(url);
     url = undefined;
-    source = null;
   }
 
   function failed() {
-    if (stopped || !source) return;
-    if (source === 'local') forgetLocalReview(versionId);
-    else nextPreview = Date.now() + 30_000;
+    if (!url) return;
+    forgetLocalReview(versionId);
     release();
     video.removeAttribute('src');
     video.load();
-    onSource(null);
+    onLocal(false);
   }
 
   function checkPicture() {
     if (!video.videoWidth || !video.videoHeight) failed();
   }
 
-  function playServer() {
-    source = 'server';
-    onSource(source);
-    const manifest = endpoint + '?preview=index.m3u8';
-    if (useHlsJs) {
-      const player = new Hls({ startPosition: 0 });
-      hls = player;
-      player.on(Hls.Events.ERROR, (_, data) => {
-        if (player === hls && data.fatal) failed();
-      });
-      player.attachMedia(video);
-      player.loadSource(manifest);
-    } else {
-      video.src = manifest;
-      video.load();
+  // Never detach a working local source on a notification alone. A CDN edge
+  // can still return a cached 404 after the first resolution finishes.
+  async function probe() {
+    if (signal.aborted) return;
+    clearTimeout(timer);
+    if (checking) {
+      checkAgain = true;
+      return;
     }
+    checking = true;
+    const available = await fetch(playlist(), {
+      cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+    })
+      .then(async (response) => {
+        if (response.status === 403 && !signal.aborted) refresh();
+        return response.ok && parseMasterPlaylistLevels(await response.text()).length > 0;
+      })
+      .catch(() => false);
+    checking = false;
+    if (signal.aborted) return;
+    if (available) {
+      forgetLocalReview(versionId);
+      onReady();
+      return;
+    }
+    timer = setTimeout(probe, checkAgain ? 0 : 8000);
+    checkAgain = false;
   }
 
-  async function probe() {
-    const options = () => ({
-      cache: 'no-store' as const,
-      signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)]),
-    });
-    const status = await fetch(endpoint + '?preview=status', options())
-      .then(async (response) => (response.ok ? (await response.json()).data : null))
+  async function waitForNotification() {
+    const response = await fetch(versionPlaybackEndpoint(versionId) + '?wait=ready', {
+      cache: 'no-store',
+      signal: AbortSignal.any([signal, AbortSignal.timeout(30000)]),
+    })
+      .then(async (res) => (res.ok ? (await res.json()).data : null))
       .catch(() => null);
-    if (stopped) return;
-    if (status?.available && !source && Date.now() >= nextPreview) playServer();
-    if (status?.ready || Date.now() >= nextProbe) {
-      const available = await fetch(playlist(), options())
-        .then(async (response) => {
-          if (response.status === 403 && !stopped) refresh();
-          return response.ok && parseMasterPlaylistLevels(await response.text()).length > 0;
-        })
-        .catch(() => false);
-      if (stopped) return;
-      if (available) {
-        forgetLocalReview(versionId);
-        onReady();
-        return;
-      }
-      nextProbe = Date.now() + (source ? 12000 : 3000);
-    }
-    timer = setTimeout(probe, 4000);
+    if (signal.aborted) return;
+    if (response?.ready) void probe();
+    else if (response?.listening) notificationTimer = setTimeout(waitForNotification, 2000);
   }
 
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
   if (file) {
-    source = 'local';
-    onSource(source);
     url = URL.createObjectURL(file);
+    onLocal(true);
     video.src = url;
     video.load();
   }
   void probe();
+  void waitForNotification();
 
   return () => {
-    stopped = true;
     controller.abort();
     clearTimeout(timer);
+    clearTimeout(notificationTimer);
     video.removeEventListener('loadedmetadata', checkPicture);
     video.removeEventListener('error', failed);
     release();

@@ -1,10 +1,10 @@
 import { createHmac } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { POST } from '@/app/api/bunny/webhook/route';
-import { notifyBunnyReady } from '@/lib/bunny-review';
+import { notifyBunnyReady } from '@/lib/bunny-ready';
 import { apiRequest } from '../helpers/request';
 
-vi.mock('@/lib/bunny-review', () => ({ notifyBunnyReady: vi.fn() }));
+vi.mock('@/lib/bunny-ready', () => ({ notifyBunnyReady: vi.fn() }));
 const body = (status: number, library = 42, live = false) =>
   JSON.stringify(
     { VideoLibraryId: library, VideoGuid: 'test-video', Status: status, IsLiveStreamWebhook: live },

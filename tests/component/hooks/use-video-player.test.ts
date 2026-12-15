@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
+import { rememberLocalReview, forgetLocalReview } from '@/lib/client/local-review';
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import type { PlayerAdapter, Version } from '@/components/video-page/types';
 
@@ -48,6 +49,7 @@ function createVideoStub() {
     pause: vi.fn(() => {
       video.paused = true;
     }),
+    canPlayType: () => 'probably',
     load: vi.fn(),
     removeAttribute: vi.fn(),
     addEventListener: (type: string, handler: () => void) => {
@@ -225,6 +227,82 @@ beforeEach(() => {
   // dereference undefined.
   document.head.appendChild(document.createElement('script'));
   vi.spyOn(console, 'error').mockImplementation(() => {});
+});
+
+describe('local Bunny upload handoff', () => {
+  it('checks a remembered original before spending bandwidth on a large file', async () => {
+    window.localStorage.setItem('openframe:playback-quality', '{"mode":"original"}');
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async () => new Response(null, { headers: { 'content-length': '2147483648' } }))
+    );
+    const { video } = renderPlayer({
+      autoOriginalAllowed: true,
+      activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 120 },
+      activeProviderId: 'bunny',
+      embedUrl: 'https://example.org/v/playlist.m3u8',
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/v/playlist.m3u8');
+  });
+  it.each([true, false])(
+    'keeps the playhead and paused=%s after a ready callback',
+    async (paused) => {
+      const file = new File(['video'], 'review.mp4');
+      rememberLocalReview('ver1', file);
+      onTestFinished(() => {
+        forgetLocalReview('ver1');
+        vi.unstubAllGlobals();
+      });
+      vi.stubGlobal(
+        'URL',
+        class extends URL {
+          static createObjectURL() {
+            return 'blob:local-cut';
+          }
+          static revokeObjectURL = vi.fn();
+        }
+      );
+      let wake!: (response: Response) => void;
+      const waiting = new Promise<Response>((resolve) => {
+        wake = resolve;
+      });
+      let ready = false;
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) => {
+          if (url === '/api/versions/ver1/playback?wait=ready') return waiting;
+          return ready
+            ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+            : new Response('', { status: 404 });
+        })
+      );
+      const { video, result } = renderPlayer({
+        activeVersion: { ...makeVersion(), providerId: 'bunny' },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      });
+      expect(video.src).toBe('blob:local-cut');
+      expect(result.current.isLocalPreview).toBe(true);
+      video.currentTime = 23.75;
+      if (!paused) startPlayback(video);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+        ready = true;
+        wake(Response.json({ data: { ready: true } }));
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(video.src).toContain('/v/playlist.m3u8');
+      expect(result.current.isLocalPreview).toBe(false);
+      video.currentTime = 0;
+      video.paused = true;
+      act(() => video.fire('loadedmetadata'));
+      expect(video.currentTime).toBe(23.75);
+      expect(video.paused).toBe(paused);
+    }
+  );
 });
 
 describe('useVideoPlayer looping', () => {
