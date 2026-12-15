@@ -324,7 +324,6 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       // Direct uploads store the duration rounded to whole seconds.
       if (
         uploadId &&
-        version.providerId === 'r2' &&
         maxTimestamp !== null &&
         parsed > maxTimestamp &&
         parsed - maxTimestamp <= 0.5

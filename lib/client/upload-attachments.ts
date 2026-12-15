@@ -97,6 +97,12 @@ export async function postUploadThreads(
   let timer: ReturnType<typeof setTimeout> | undefined;
   const toastId = 'upload-comments-' + versionId;
   let delayed = false;
+  let throttles = 0;
+  // Sonner merges updates with the old notification, including its handlers.
+  const statusToast = { id: toastId, duration: 5000, action: undefined, onDismiss: undefined };
+  function showPending() {
+    toast.info('Saving remaining comments in this tab…', statusToast);
+  }
 
   const uploaded = new Map<string, string>();
   const controller = new AbortController();
@@ -174,6 +180,7 @@ export async function postUploadThreads(
     const id = result.ok && (await result.json()).data?.id;
     if (!id) throw new Error('Comment could not be saved');
     posted.set(note, id);
+    throttles = 0;
     return id as string;
   }
   async function submit() {
@@ -185,31 +192,39 @@ export async function postUploadThreads(
       }
       if (delayed) {
         delayed = false;
-        toast.success('Upload comments saved.', { id: toastId });
+        toast.success('Upload comments saved.', statusToast);
       }
       cleanup();
     } catch (error) {
       if (signal.aborted) return;
       delayed = true;
-      if (error instanceof UploadThrottled) {
-        toast.info('Saving remaining comments in this tab…', { id: toastId, duration: Infinity });
+      if (error instanceof UploadThrottled && throttles < 3) {
+        throttles++;
+        showPending();
         timer = setTimeout(() => void submit(), error.delay);
         return;
       }
       release();
+      // A stale click or dismiss must not affect a later submission.
+      let waitingForRetry = true;
       toast.error('Video saved. Some comments could not be posted.', {
         id: toastId,
         duration: Infinity,
         action: {
           label: 'Retry',
-          onClick: () => {
-            if (!signal.aborted) {
-              release = beginUnloadGuard();
-              void submit();
-            }
+          onClick: (event) => {
+            event.preventDefault();
+            if (!waitingForRetry || signal.aborted) return;
+            waitingForRetry = false;
+            throttles = 0;
+            release = beginUnloadGuard();
+            showPending();
+            void submit();
           },
         },
-        onDismiss: cleanup,
+        onDismiss: () => {
+          if (waitingForRetry) cleanup();
+        },
       });
     }
   }

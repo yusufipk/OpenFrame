@@ -157,7 +157,7 @@ export function useCommentActions({
         return true;
       toast.error(
         bytes + drawing.length > MAX_UPLOAD_DRAWING_BYTES
-          ? 'This upload has reached its 2 MB drawing limit.'
+          ? 'Drawings for this upload must total 2 MB or less.'
           : 'Simplify the drawing before adding this comment.'
       );
       return false;
