@@ -79,7 +79,6 @@ const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 interface UseVideoPlayerParams {
   reviewOwner?: string | null;
   uploadFile?: File;
-  uploadCopy?: File;
   /** The review video's ID, not the provider's media ID. */
   videoId: string;
   activeVersion: Version | undefined;
@@ -118,16 +117,12 @@ interface UseVideoPlayerParams {
    * Where a Bunny version's signed URLs come from. `embedUrl` is the first grant;
    * reloads read the latest one so an expired token can be replaced mid-session.
    */
-  bunnySource?: Pick<
-    BunnyPlaybackSource,
-    'getLatestBaseUrl' | 'refresh' | 'getPreviewUrl' | 'mayHaveCopy'
-  >;
+  bunnySource?: Pick<BunnyPlaybackSource, 'getLatestBaseUrl' | 'refresh'>;
 }
 
 export function useVideoPlayer({
   reviewOwner,
   uploadFile,
-  uploadCopy,
   videoId,
   activeVersion,
   activeVersionId,
@@ -154,8 +149,6 @@ export function useVideoPlayer({
   autoOriginalAllowed = false,
   bunnySource,
 }: UseVideoPlayerParams) {
-  const [unplayable, setUnplayable] = useState<File>();
-  const localSource = uploadFile && uploadFile === unplayable ? uploadCopy : uploadFile;
   const bunnySourceRef = useRef(bunnySource);
   useEffect(() => {
     bunnySourceRef.current = bunnySource;
@@ -258,7 +251,6 @@ export function useVideoPlayer({
     bunnySourcePreference === 'original' && !autoOriginalAllowed && !originalPickedHere
       ? 'auto'
       : bunnySourcePreference;
-  const [isReviewCopy, setIsReviewCopy] = useState(false);
   const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [activeBunnySource, setActiveBunnySource] = useState<'hls' | 'original'>('hls');
   const [autoPlaysOriginal, setAutoPlaysOriginal] = useState(false);
@@ -430,7 +422,6 @@ export function useVideoPlayer({
     previousVersionKeyRef.current = currentVersionKey;
     if (versionChanged) bunnySourceSwitchResumeRef.current = null;
     setIsLocalPreview(false);
-    setIsReviewCopy(false);
 
     setIsReady(false);
     setBunnyPlaybackState('none');
@@ -546,7 +537,6 @@ export function useVideoPlayer({
           autoOriginalAllowed &&
           preferredHeightRef.current === null &&
           !skipAutoOriginalRef.current &&
-          !bunnySourceRef.current?.getPreviewUrl?.() &&
           !!bunnyOriginalUrl &&
           (activeVersionDurationRef.current === null ||
             activeVersionDurationRef.current <= SHORT_CLIP_ORIGINAL_MAX_SECONDS);
@@ -613,8 +603,6 @@ export function useVideoPlayer({
           return true;
         };
         let originalFailed = false;
-        let copyFailed = false;
-        let previewSource: 'local' | 'original' | 'copy' | null = null;
         const stopPreviewPlayback = () => {
           if (
             videoEl.readyState >= HTMLMediaElement.HAVE_METADATA &&
@@ -661,34 +649,19 @@ export function useVideoPlayer({
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
-            onBeforeSwitch: () => {
-              stopPreviewPlayback();
-              setIsReady(false);
-            },
-            refreshCopy: async () => {
-              if (copyFailed) return;
-              const grant = bunnySourceRef.current;
-              if (!grant?.mayHaveCopy?.()) return;
-              await grant.refresh();
-              return grant.getPreviewUrl?.();
-            },
-            previewUrl: copyFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
             originalUrl:
               autoOriginalAllowed && !originalFailed && bunnyOriginalUrl
                 ? currentOriginalUrl()
                 : undefined,
             onSource: (source) => {
-              setIsReviewCopy(source === 'copy');
               setIsLocalPreview(source === 'local');
               setAutoPlaysOriginal(source === 'original');
               if (!source) {
                 // A remote copy of an undecodable upload contains the same bytes.
                 stopPreviewPlayback();
-                if (previewSource === 'copy') copyFailed = true;
-                else originalFailed = true;
+                originalFailed = true;
                 setIsReady(false);
               }
-              previewSource = source;
             },
             onReady: () => {
               if (destroyed) return;
@@ -696,7 +669,6 @@ export function useVideoPlayer({
               stopPreview?.();
               stopPreview = undefined;
               setIsLocalPreview(false);
-              setIsReviewCopy(false);
               setAutoPlaysOriginal(false);
               setVideoDuration(0);
               cachedDuration = 0;
@@ -1148,10 +1120,9 @@ export function useVideoPlayer({
 
         let cachedDuration = 0;
         let destroyed = false;
-        const blob = isLocal && localSource ? localVideoUrl(localSource) : undefined;
+        const blob = isLocal ? localVideoUrl(uploadFile) : undefined;
         if (isLocal && !blob) {
           setBunnyPlaybackState('error');
-          setUnplayable(uploadFile);
           return;
         }
         const rememberPosition = () => {
@@ -1242,7 +1213,6 @@ export function useVideoPlayer({
             setIsReady(false);
             setIsPlaying(false);
             stopBunnyFrameTracking();
-            setUnplayable(uploadFile);
           }
           setBunnyPlaybackState('error');
         };
@@ -1358,7 +1328,6 @@ export function useVideoPlayer({
     embedUrl,
     reviewOwner,
     uploadFile,
-    localSource,
     isApiLoaded,
     canInitializePlayer,
     formatBunnyQualityLabel,
@@ -2074,7 +2043,6 @@ export function useVideoPlayer({
     videoDuration,
     durationVersionId: durationMeasurement.versionId,
     isLocalPreview,
-    isReviewCopy,
     setVideoDuration,
     isPlaying,
     isLoopEnabled,

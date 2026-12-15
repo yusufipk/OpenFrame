@@ -6,7 +6,6 @@ import {
   finishReview,
   readReview,
 } from '@/lib/client/upload-review';
-import { offerReviewCopy } from '@/lib/client/review-copy';
 import { rememberLocalReview } from '@/lib/client/local-review';
 import { cleanupPendingR2VideoUpload, uploadVideoToR2 } from '@/lib/client/r2-video-upload';
 import type { DirectUploadProvider } from '@/components/video-page/types';
@@ -159,7 +158,6 @@ export async function uploadProjectVideo(
 
   const title = titleOverride?.trim() || getDefaultTitleFromFile(file);
   let pendingCleanup: PendingProjectUploadCleanup | null = null;
-  let preview: ReturnType<typeof offerReviewCopy>;
 
   try {
     if (provider === 'r2') {
@@ -224,7 +222,6 @@ export async function uploadProjectVideo(
     const initPayload = (await initResponse.json().catch(() => null)) as {
       data?: {
         videoId: string;
-        reviewCopyAvailable?: boolean;
         libraryId: string;
         signature: string;
         expirationTime: number;
@@ -246,12 +243,6 @@ export async function uploadProjectVideo(
     }
 
     const { Upload } = await import('tus-js-client');
-    preview = offerReviewCopy(file, {
-      projectId,
-      videoId,
-      uploadToken,
-      reviewCopyAvailable: initPayload.data.reviewCopyAvailable,
-    });
     await new Promise<void>((resolve, reject) => {
       const upload = new Upload(file, {
         ...BUNNY_TUS_OPTIONS,
@@ -275,21 +266,15 @@ export async function uploadProjectVideo(
           onStatus?.(`Uploading... ${percentage}%`);
         },
         onSuccess: () => {
-          onTusUploadReady?.({ abort: () => preview?.cancel() });
+          onTusUploadReady?.({ abort: () => undefined });
           resolve();
         },
       });
 
       pinToCreatedUpload(upload);
-      onTusUploadReady?.({
-        abort: (terminate) => {
-          preview?.cancel();
-          return upload.abort(terminate);
-        },
-      });
+      onTusUploadReady?.(upload);
       upload.start();
     });
-    preview?.finish();
 
     if (isCancelled?.()) {
       throw new Error('Upload cancelled');
@@ -299,7 +284,6 @@ export async function uploadProjectVideo(
     const shared = {
       videoUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${videoId}`,
       providerId: 'bunny',
-      reviewCopyRequested: preview?.requested(),
       // The server derives a Bunny version's thumbnail itself.
       thumbnailUrl: null,
       duration: null,
@@ -318,7 +302,6 @@ export async function uploadProjectVideo(
     return saved;
   } catch (error) {
     finishReview(file, false);
-    preview?.cancel();
     if (pendingCleanup) {
       await cleanupPendingProjectUpload(projectId, pendingCleanup);
     }

@@ -104,21 +104,6 @@ export function buildContentSecurityPolicy(): string {
   ].filter(Boolean);
 
   const mediaSrcParts = ["'self'", 'blob:', cdnOrigin].filter(Boolean);
-  const previewEndpoint = process.env.R2_PRESIGN_ENDPOINT || process.env.R2_ENDPOINT;
-  if (previewEndpoint) {
-    try {
-      const url = new URL(previewEndpoint);
-      if (['http:', 'https:'].includes(url.protocol)) mediaSrcParts.push(url.origin);
-    } catch {
-      /* Invalid storage configuration. */
-    }
-  } else if (process.env.R2_ACCOUNT_ID && process.env.R2_BUCKET_NAME) {
-    mediaSrcParts.push(
-      ...resolveR2ConnectOrigins().filter(
-        (origin) => origin.endsWith('.r2.cloudflarestorage.com') && !origin.includes('*')
-      )
-    );
-  }
 
   return [
     "default-src 'self'",

@@ -48,7 +48,7 @@ describe('review preview', () => {
     vi.clearAllMocks();
   });
 
-  function open(versionId: string, originalUrl?: string, previewUrl?: string) {
+  function open(versionId: string, originalUrl?: string) {
     const video = document.createElement('video');
     video.load = vi.fn();
     stop = startReviewPreview({
@@ -56,7 +56,6 @@ describe('review preview', () => {
       video,
       versionId,
       originalUrl,
-      previewUrl,
       playlist: () => manifest,
       refresh: vi.fn(),
       onSource,
@@ -88,106 +87,25 @@ describe('review preview', () => {
     expect(onReady).not.toHaveBeenCalled();
   });
 
-  it('discovers an authorized copy completed after the viewer arrived', async () => {
-    const video = document.createElement('video');
-    video.load = vi.fn();
-    const refreshCopy = vi.fn(async () => copy);
-    stop = startReviewPreview({
-      owner: 'user1',
-      video,
-      versionId: 'v2',
-      originalUrl: source,
-      refreshCopy,
-      playlist: () => manifest,
-      refresh: vi.fn(),
-      onSource,
-      onReady,
-    });
-    expect(video.src).toBe(source);
-    await vi.advanceTimersByTimeAsync(59999);
-    expect(refreshCopy).not.toHaveBeenCalled();
-    await vi.advanceTimersByTimeAsync(1);
-    expect(video.src).toBe(copy);
-    expect(onSource).toHaveBeenLastCalledWith('copy');
-    expect(onSource).not.toHaveBeenCalledWith(null);
-  });
-
-  it.each([true, false])(
-    'does not reload a broken preview on refresh, original allowed %s',
-    async (allowed) => {
-      const video = document.createElement('video');
-      video.load = vi.fn();
-      const refreshCopy = vi.fn(async () => copy + '?renewed');
-      stop = startReviewPreview({
-        owner: 'user1',
-        video,
-        versionId: 'v2',
-        previewUrl: copy,
-        originalUrl: allowed ? source : undefined,
-        refreshCopy,
-        playlist: () => manifest,
-        refresh: vi.fn(),
-        onSource,
-        onReady,
-      });
-      video.dispatchEvent(new Event('error'));
-      await vi.advanceTimersByTimeAsync(125000);
-      expect(refreshCopy).not.toHaveBeenCalled();
-      expect(video.getAttribute('src')).toBe(allowed ? source : null);
-      ready = true;
-      await vi.advanceTimersByTimeAsync(8000);
-      expect(onReady).toHaveBeenCalledOnce();
-    }
-  );
-
-  it('ignores a late copy response once HLS is ready', async () => {
-    const video = document.createElement('video');
-    video.load = vi.fn();
-    let resolve!: (url: string) => void;
-    const refreshCopy = vi.fn(
-      () =>
-        new Promise<string>((done) => {
-          resolve = done;
-        })
-    );
-    stop = startReviewPreview({
-      owner: 'user1',
-      video,
-      versionId: 'v2',
-      originalUrl: source,
-      refreshCopy,
-      playlist: () => manifest,
-      refresh: vi.fn(),
-      onSource,
-      onReady,
-    });
-    await vi.advanceTimersByTimeAsync(60000);
-    expect(refreshCopy).toHaveBeenCalledOnce();
-    ready = true;
-    await vi.advanceTimersByTimeAsync(8000);
-    expect(onReady).toHaveBeenCalledOnce();
-    resolve(copy);
-    await vi.advanceTimersByTimeAsync(0);
-    expect(onSource).not.toHaveBeenCalledWith('copy');
-  });
-
-  const copy = 'https://test.example/preview.mp4';
   const source = 'https://test.example/original';
-  it('uses the local file first and opens the smaller copy if the browser rejects the upload', () => {
+  it('uses the local file and waits for Bunny if the browser rejects it', async () => {
     rememberLocalReview('v1', 'user1', file);
-    const video = open('v1', source, copy);
+    const video = open('v1', source);
     expect(video.src).toBe('blob:' + window.location.origin + '/local');
-    video.dispatchEvent(new Event('error'));
-    expect(video.src).toBe(copy);
-    expect(onSource).toHaveBeenLastCalledWith('copy');
+    await vi.advanceTimersByTimeAsync(0);
     video.dispatchEvent(new Event('error'));
     expect(video.getAttribute('src')).toBeNull();
     expect(revoke).toHaveBeenCalledOnce();
+    expect(onSource).toHaveBeenLastCalledWith(null);
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
+    expect(onReady).not.toHaveBeenCalled();
+    ready = true;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(onReady).toHaveBeenCalledOnce();
+    expect(video.getAttribute('src')).toBeNull();
   });
-  it.each([true, false])('only falls back to the original with download access %s', (allowed) => {
-    const video = open('v2', allowed ? source : undefined, copy);
-    expect(video.src).toBe(copy);
-    video.dispatchEvent(new Event('error'));
+  it.each([true, false])('only opens the remote original with download access %s', (allowed) => {
+    const video = open('v2', allowed ? source : undefined);
     expect(video.getAttribute('src')).toBe(allowed ? source : null);
     expect(revoke).not.toHaveBeenCalled();
   });

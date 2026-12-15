@@ -136,6 +136,25 @@ describe('GET /api/versions/[versionId]/playback', () => {
     expectSignedBase((await readData(allowed)).baseUrl, fixture.bunnyId);
   });
 
+  it('only issues the Bunny grant for a version with a legacy preview request', async () => {
+    vi.stubEnv('R2_ACCESS_KEY_ID', 'test');
+    vi.stubEnv('R2_SECRET_ACCESS_KEY', 'test');
+    vi.stubEnv('R2_BUCKET_NAME', 'test');
+    vi.stubEnv('R2_ENDPOINT', 'https://storage.test');
+    const { version, owner, bunnyId } = await seedBunnyVersion();
+    signedInAs(owner);
+    // The retired column is still present during a rolling deployment but ignored by Prisma.
+    const updated = await db.$executeRaw`
+      UPDATE video_versions SET review_copy_requested = true, size_bytes = 8000000000
+      WHERE id = ${version.id}
+    `;
+    expect(updated).toBe(1);
+    const data = await readData(await playVersion(version.id));
+    expectSignedBase(data.baseUrl, bunnyId);
+    expect(data).not.toHaveProperty('previewUrl');
+    expect(data).not.toHaveProperty('previewPending');
+  });
+
   it('signs for a project member and scopes the token to that one video', async () => {
     const fixture = await seedBunnyVersion();
     const member = await createUser();

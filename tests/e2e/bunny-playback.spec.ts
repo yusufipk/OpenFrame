@@ -269,41 +269,6 @@ for (const [status, remembered] of [
   );
 }
 
-test('a reviewer watches the 720p copy until the stream replaces it', async ({
-  page,
-  seed,
-  seededUser,
-}) => {
-  const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
-  const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
-  const copyUrl = CDN_ORIGIN + '/' + seeded.providerVideoId + '/review.mp4';
-  let copies = 0,
-    misses = 0;
-  await page.route('**/versions/' + seeded.versionId + '/playback', async (route) => {
-    const response = await route.fetch();
-    const payload = await response.json();
-    payload.data.previewUrl = copyUrl;
-    await route.fulfill({ response, json: payload });
-  });
-  await page.route(copyUrl, async (route) => {
-    copies++;
-    await route.fulfill({ contentType: 'video/mp4', body: SHORT_ORIGINAL });
-  });
-  await page.route('**/playlist.m3u8*', async (route) => {
-    if (copies) return route.fallback();
-    misses++;
-    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
-  });
-  await openVideo(page, seeded.project.id, seeded.videoId);
-  await expect.poll(() => videoSource(page)).toBe(copyUrl);
-  await expect(qualityButton(page)).toHaveText('Quality 720p preview');
-  expect(misses).toBeGreaterThan(0);
-  expect(copies).toBeGreaterThan(0);
-  await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
-  await expect(qualityButton(page)).toHaveText('Quality Auto');
-  expect(requests).not.toContain('original');
-});
-
 test('a missing playlist opens a huge original and switches at the same playhead', async ({
   page,
   seed,
@@ -314,6 +279,22 @@ test('a missing playlist opens a huge original and switches at the same playhead
   let misses = 0;
   let ready = false;
   let originalStarts = 0;
+  // A previous server may still return a signed preview during a rolling update.
+  let grants = 0;
+  const legacyCopy = CDN_ORIGIN + '/' + seeded.providerVideoId + '/review.mp4';
+  await page.route('**/versions/' + seeded.versionId + '/playback', async (route) => {
+    const response = await route.fetch();
+    const payload = await response.json();
+    payload.data.previewUrl = legacyCopy;
+    payload.data.previewPending = true;
+    grants++;
+    await route.fulfill({ response, json: payload });
+  });
+  let copies = 0;
+  await page.route(legacyCopy, async (route) => {
+    copies++;
+    await route.abort();
+  });
   page.on('request', (request) => {
     if (
       request.method() !== 'GET' ||
@@ -331,6 +312,8 @@ test('a missing playlist opens a huge original and switches at the same playhead
   await openVideo(page, seeded.project.id, seeded.videoId);
   await expect.poll(() => videoSource(page), { timeout: 10000 }).toContain('/original');
   expect(misses).toBeGreaterThan(0);
+  expect(grants).toBeGreaterThan(0);
+  expect(copies).toBe(0);
   expect(requests).toContain('HEAD original');
   await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
   const video = page.locator('video');

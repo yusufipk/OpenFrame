@@ -224,9 +224,9 @@ function corsRulesMatchOrigins(
   const hasGet = methods.has('GET') || methods.has('HEAD');
 
   const headers = new Set(existing.AllowedHeaders?.map((header) => header.toLowerCase()));
-  const conditionalPut =
-    headers.has('*') || (headers.has('content-type') && headers.has('if-none-match'));
-  return hasRequiredOrigins && hasPut && hasGet && conditionalPut;
+  return (
+    hasRequiredOrigins && hasPut && hasGet && (headers.has('*') || headers.has('content-type'))
+  );
 }
 
 export async function ensureR2UploadCors(extraOrigins: string[] = []): Promise<string[]> {
@@ -288,20 +288,6 @@ export async function ensureR2UploadCors(extraOrigins: string[] = []): Promise<s
   return allowedOrigins;
 }
 
-export async function signReviewCopy(key: string, seconds: number) {
-  if (!key.startsWith('videos/review-previews/')) throw new Error('Invalid preview key');
-  return getSignedUrl(
-    getOrCreateR2PresignClient(),
-    new GetObjectCommand({
-      Bucket: R2_BUCKET_NAME,
-      Key: key,
-      ResponseContentType: 'video/mp4',
-      ResponseCacheControl: 'private, no-store',
-    }),
-    { expiresIn: seconds }
-  );
-}
-
 export async function createPresignedVideoPutUrl(
   key: string,
   contentType: string,
@@ -321,7 +307,6 @@ export async function createPresignedVideoPutUrl(
     Key: key,
     ContentType: contentType,
     ContentLength: Number(contentLength),
-    ...(key.startsWith('videos/review-previews/') && { IfNoneMatch: '*' }),
   });
 
   return getSignedUrl(getOrCreateR2PresignClient(), command, {
@@ -329,7 +314,7 @@ export async function createPresignedVideoPutUrl(
     // Passing ContentType to the command is not enough: unless the header is signable the
     // grant does not bind it, and whoever holds the url can put any media type at the key.
     // The client sends the same value back, so the signature covers what actually lands.
-    signableHeaders: new Set(['content-type', 'if-none-match']),
+    signableHeaders: new Set(['content-type']),
   });
 }
 

@@ -145,6 +145,20 @@ describe('buildContentSecurityPolicy', () => {
     expect(mediaSrc).not.toContain('https://public.b-cdn.net');
   });
 
+  it('allows storage connections while keeping media on the app, blobs and Bunny', () => {
+    vi.stubEnv('BUNNY_CDN_URL', 'https://cdn.example.b-cdn.net');
+    vi.stubEnv('R2_ACCOUNT_ID', 'acct123');
+    vi.stubEnv('R2_BUCKET_NAME', 'openframe');
+    const allowed = ["'self'", 'blob:', 'https://cdn.example.b-cdn.net'];
+    expect(directives()['media-src']).toEqual(allowed);
+    vi.stubEnv('R2_ENDPOINT', 'https://minio.example.com');
+    expect(directives()['media-src']).toEqual(allowed);
+    vi.stubEnv('R2_PRESIGN_ENDPOINT', 'https://upload.example.com');
+    const csp = directives();
+    expect(csp['media-src']).toEqual(allowed);
+    expect(csp['connect-src']).toContain('https://upload.example.com');
+  });
+
   it('allows the local MinIO defaults in connect-src outside production', () => {
     vi.stubEnv('NODE_ENV', 'development');
     const connectSrc = directives()['connect-src'];

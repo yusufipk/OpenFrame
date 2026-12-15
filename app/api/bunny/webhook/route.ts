@@ -1,4 +1,3 @@
-import { dropReviewCopy } from '@/lib/bunny-review-copy';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { NextRequest } from 'next/server';
 import { apiErrors, successResponse } from '@/lib/api-response';
@@ -36,7 +35,7 @@ export async function POST(request: NextRequest) {
     if (!timingSafeEqual(Buffer.from(signature, 'hex'), digest)) return apiErrors.unauthorized();
     const event = JSON.parse(raw.toString('utf8'));
     if (String(event?.VideoLibraryId) !== config.library) return apiErrors.forbidden();
-    // A signed replay can only repeat the same wakeup and idempotent cleanup.
+    // A signed replay can only repeat the same wakeup.
     if (
       event.IsLiveStreamWebhook === false &&
       typeof event.VideoGuid === 'string' &&
@@ -44,7 +43,6 @@ export async function POST(request: NextRequest) {
       (event.Status === 4 || event.Status === 3)
     ) {
       notifyBunnyReady(event.VideoGuid);
-      if (event.Status === 3) await dropReviewCopy(event.VideoGuid);
     }
     return successResponse({ received: true });
   } catch {
