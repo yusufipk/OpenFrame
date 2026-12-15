@@ -1,6 +1,55 @@
-import type { DetailedError, Upload } from 'tus-js-client';
+import type { DetailedError, HttpRequest, HttpResponse, Upload } from 'tus-js-client';
 
 type UploadOptions = NonNullable<ConstructorParameters<typeof Upload>[1]>;
+
+const REQUEST_IDLE_MS = 60_000;
+
+// A connection can stay open after the last byte without ever returning a
+// response. Limit silence, not total request time: a slow chunk can take minutes.
+function watchBunnyRequest(request: HttpRequest): void {
+  const xhr: XMLHttpRequest = request.getUnderlyingObject();
+  const send = request.send.bind(request);
+  const abort = request.abort.bind(request);
+  // tus awaits the hook before dispatch. An unsent XHR emits no abort event.
+  let cancelled = false;
+  request.abort = () => {
+    cancelled = true;
+    return abort();
+  };
+  request.send = (body) => {
+    if (cancelled) return Promise.reject(new Error('Upload cancelled'));
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let sent = 0;
+    const controller = new AbortController();
+    return new Promise<HttpResponse>((resolve, reject) => {
+      function resetTimer() {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+          // The tus XHR adapter only settles on load or error. Reject explicitly
+          // so tus retries with HEAD even when abort emits neither event.
+          reject(new Error('Bunny upload request stalled'));
+          xhr.abort();
+        }, REQUEST_IDLE_MS);
+      }
+      const { signal } = controller;
+      xhr.addEventListener('abort', () => reject(new Error('Upload cancelled')), { signal });
+      xhr.upload.addEventListener(
+        'progress',
+        ({ loaded }) => {
+          if (loaded <= sent) return;
+          sent = loaded;
+          resetTimer();
+        },
+        { signal }
+      );
+      resetTimer();
+      send(body).then(resolve, reject);
+    }).finally(() => {
+      clearTimeout(timer);
+      controller.abort();
+    });
+  };
+}
 
 /**
  * Retries every failure except a client error, and keeps retrying while the
@@ -40,6 +89,7 @@ export const BUNNY_TUS_OPTIONS = {
   chunkSize: 50 * 1024 * 1024,
   retryDelays: [0, 3000, 5000, 10000, 20000, 60000, 60000],
   storeFingerprintForResuming: false,
+  onBeforeRequest: watchBunnyRequest,
   onShouldRetry: shouldRetryBunnyRequest,
 } satisfies Partial<UploadOptions>;
 
