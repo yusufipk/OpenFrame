@@ -52,6 +52,7 @@ describe('review preview', () => {
     const video = document.createElement('video');
     video.load = vi.fn();
     stop = startReviewPreview({
+      owner: 'user1',
       video,
       versionId,
       originalUrl,
@@ -64,11 +65,35 @@ describe('review preview', () => {
     return video;
   }
 
+  it('does not open a different account’s local file', () => {
+    rememberLocalReview('v1', 'user2', file);
+    expect(open('v1').src).toBe('');
+    expect(onSource).not.toHaveBeenCalled();
+    expect(localReviewFile('v1', 'user2')).toBe(file);
+  });
+  it('drops the current blob and stops probing on a session reset', async () => {
+    rememberLocalReview('v1', 'user1', file);
+    const video = open('v1');
+    const src = video.src;
+    expect(src).toMatch(/^blob:/);
+    await vi.advanceTimersByTimeAsync(0);
+    const count = vi.mocked(fetch).mock.calls.length;
+    window.dispatchEvent(new StorageEvent('storage', { key: 'openframe:reset-local-reviews' }));
+    expect(video.hasAttribute('src')).toBe(false);
+    expect(onSource).toHaveBeenLastCalledWith(null);
+    expect(revoke).toHaveBeenCalledWith(src);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(fetch).toHaveBeenCalledTimes(count);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
   it('discovers an authorized copy completed after the viewer arrived', async () => {
     const video = document.createElement('video');
     video.load = vi.fn();
     const refreshCopy = vi.fn(async () => copy);
     stop = startReviewPreview({
+      owner: 'user1',
       video,
       versionId: 'v2',
       originalUrl: source,
@@ -94,6 +119,7 @@ describe('review preview', () => {
       video.load = vi.fn();
       const refreshCopy = vi.fn(async () => copy + '?renewed');
       stop = startReviewPreview({
+        owner: 'user1',
         video,
         versionId: 'v2',
         previewUrl: copy,
@@ -125,6 +151,7 @@ describe('review preview', () => {
         })
     );
     stop = startReviewPreview({
+      owner: 'user1',
       video,
       versionId: 'v2',
       originalUrl: source,
@@ -147,7 +174,7 @@ describe('review preview', () => {
   const copy = 'https://test.example/preview.mp4';
   const source = 'https://test.example/original';
   it('uses the local file first and opens the smaller copy if the browser rejects the upload', () => {
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', file);
     const video = open('v1', source, copy);
     expect(video.src).toBe('blob:' + window.location.origin + '/local');
     video.dispatchEvent(new Event('error'));
@@ -186,14 +213,14 @@ describe('review preview', () => {
   });
 
   it('does not keep unsupported uploads or delay the stream after rejecting a local URL', async () => {
-    rememberLocalReview('v1', new File(['video'], 'cut.flv', { type: 'video/x-flv' }));
-    expect(localReviewFile('v1')).toBeUndefined();
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', new File(['video'], 'cut.flv', { type: 'video/x-flv' }));
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
+    rememberLocalReview('v1', 'user1', file);
     vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('https://example.org/wrong');
     ready = true;
     open('v1');
     await vi.advanceTimersByTimeAsync(0);
-    expect(localReviewFile('v1')).toBeUndefined();
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
     expect(onSource).not.toHaveBeenCalled();
     expect(onReady).toHaveBeenCalledOnce();
   });
@@ -208,7 +235,7 @@ describe('review preview', () => {
   });
 
   it('keeps the local source until the first playable rendition and releases the URL', async () => {
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', file);
     const video = open('v1', 'https://example.org/original');
     expect(onSource).toHaveBeenCalledWith('local');
     await vi.advanceTimersByTimeAsync(0);
@@ -217,7 +244,7 @@ describe('review preview', () => {
     ready = true;
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
-    expect(localReviewFile('v1')).toBe(file);
+    expect(localReviewFile('v1', 'user1')).toBe(file);
     stop?.();
     expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
   });
@@ -258,6 +285,7 @@ describe('review preview', () => {
     );
     const video = document.createElement('video');
     stop = startReviewPreview({
+      owner: 'user1',
       video,
       versionId: 'v2',
       playlist: () => 'https://example.org/cut/playlist.m3u8',
@@ -282,7 +310,7 @@ describe('review preview', () => {
   });
 
   it('waits for Bunny when a local cut has no decodable picture', async () => {
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', file);
     const video = open('v1');
     video.dispatchEvent(new Event('loadedmetadata'));
     await vi.advanceTimersByTimeAsync(0);
@@ -292,7 +320,7 @@ describe('review preview', () => {
     ready = true;
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
-    expect(localReviewFile('v1')).toBeUndefined();
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
     expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
   });
 
@@ -305,10 +333,11 @@ describe('review preview', () => {
       if (count === 1) return new Response('', { status: 403 });
       return new Response('#EXTM3U');
     });
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', file);
     const video = document.createElement('video');
     video.load = vi.fn();
     stop = startReviewPreview({
+      owner: 'user1',
       video,
       versionId: 'v1',
       playlist: () => manifest,
@@ -322,12 +351,12 @@ describe('review preview', () => {
     expect(onReady).not.toHaveBeenCalled();
     expect(video.src).toBe(`blob:${window.location.origin}/local`);
     video.dispatchEvent(new Event('error'));
-    expect(localReviewFile('v1')).toBeUndefined();
+    expect(localReviewFile('v1', 'user1')).toBeUndefined();
     expect(revoke).toHaveBeenCalledOnce();
   });
 
   it('never attaches another version’s file or acts on a late probe after teardown', async () => {
-    rememberLocalReview('v1', file);
+    rememberLocalReview('v1', 'user1', file);
     let finish!: (response: Response) => void;
     const held = new Promise<Response>((resolve) => {
       finish = resolve;
@@ -344,6 +373,6 @@ describe('review preview', () => {
     expect(onReady).not.toHaveBeenCalled();
     expect(onSource).not.toHaveBeenCalled();
     expect(video.getAttribute('src')).toBeNull();
-    expect(localReviewFile('v1')).toBe(file);
+    expect(localReviewFile('v1', 'user1')).toBe(file);
   });
 });

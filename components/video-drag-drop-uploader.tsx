@@ -292,6 +292,7 @@ export function VideoDragDropUploader({
       const initialQueue = files.map(createQueueItem);
       setQueue(initialQueue);
 
+      let savedVideoId: string | undefined;
       let successCount = 0;
       let failCount = 0;
 
@@ -333,7 +334,7 @@ export function VideoDragDropUploader({
               activeImageUploadRef.current = null;
             }
           } else
-            await uploadProjectVideo(projectId, item.file, {
+            savedVideoId = await uploadProjectVideo(projectId, item.file, {
               provider: directUploadProvider,
               folderId,
               targetVideoId: versionTarget?.videoId ?? null,
@@ -401,6 +402,13 @@ export function VideoDragDropUploader({
         return;
       }
 
+      if (initialQueue.length === 1 && savedVideoId && successCount === 1) {
+        setDialogOpen(false);
+        setQueue([]);
+        toast.success('Video saved. Opening review…');
+        router.push(`/projects/${projectId}/videos/${savedVideoId}`);
+        return;
+      }
       if (successCount > 0) {
         router.refresh();
       }

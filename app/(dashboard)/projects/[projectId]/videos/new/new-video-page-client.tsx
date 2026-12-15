@@ -1,7 +1,7 @@
 'use client';
 
 import { LocalUploadPreview } from '@/components/local-upload-preview';
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useTransition, useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
 import Image from 'next/image';
@@ -58,6 +58,7 @@ export default function NewVideoPageClient({
 }) {
   const router = useRouter();
 
+  const [isOpening, openReview] = useTransition();
   const [isLoading, setIsLoading] = useState(false);
   const [isFetchingMeta, setIsFetchingMeta] = useState(false);
 
@@ -508,8 +509,10 @@ export default function NewVideoPageClient({
 
       if (selectedFiles.length === 1) {
         const reviewedId = await uploadSingleFileWithForm(selectedFiles[0]);
-        router.push(
-          reviewedId ? `/projects/${projectId}/videos/${reviewedId}` : `/projects/${projectId}`
+        openReview(() =>
+          router.push(
+            reviewedId ? `/projects/${projectId}/videos/${reviewedId}` : `/projects/${projectId}`
+          )
         );
         return;
       }
@@ -530,6 +533,14 @@ export default function NewVideoPageClient({
       setIsLoading(false);
     }
   };
+
+  if (isOpening)
+    return (
+      <div role="status" className="flex items-center justify-center gap-2 py-12">
+        <Loader2 className="size-4 animate-spin" />
+        Opening saved file…
+      </div>
+    );
 
   const thumbnailUrl = videoSource ? getThumbnailUrl(videoSource, 'large') : null;
 

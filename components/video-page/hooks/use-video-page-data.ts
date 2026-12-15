@@ -12,7 +12,7 @@ interface UseVideoPageDataParams {
 
 export function useVideoPageData({ mode, videoId, propProjectId }: UseVideoPageDataParams) {
   const [video, setVideo] = useState<VideoData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(Boolean(videoId));
   const [error, setError] = useState('');
   const [activeVersionId, setActiveVersionId] = useState<string | null>(null);
   const [availableTags, setAvailableTags] = useState<CommentTag[]>([]);
@@ -87,6 +87,7 @@ export function useVideoPageData({ mode, videoId, propProjectId }: UseVideoPageD
   }, []);
 
   useEffect(() => {
+    if (!videoId) return;
     async function fetchVideo() {
       try {
         const res = await fetch(apiBasePath, { cache: 'no-store' });
@@ -124,7 +125,7 @@ export function useVideoPageData({ mode, videoId, propProjectId }: UseVideoPageD
       }
     }
     void fetchVideo();
-  }, [apiBasePath, mode]);
+  }, [apiBasePath, mode, videoId]);
 
   useEffect(() => {
     if (mode !== 'watch' || loading || video?.id !== videoId) return;

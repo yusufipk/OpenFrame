@@ -43,6 +43,8 @@ import { useWatchProgress } from '@/components/video-page/hooks/use-watch-progre
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import { useVideoPresence } from '@/components/video-page/hooks/use-video-presence';
 import { VideoPresence } from '@/components/video-page/video-presence';
+import { readReview, takeUploadDraft, updateReview } from '@/lib/client/upload-review';
+import { MAX_UPLOAD_COMMENTS, MAX_UPLOAD_COMMENT_LENGTH } from '@/lib/upload-comments';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import { useVideoPageData } from '@/components/video-page/hooks/use-video-page-data';
 import { useCommentExport } from '@/components/video-page/hooks/use-comment-export';
@@ -54,6 +56,7 @@ import { AssetsPane } from '@/components/video-page/assets-pane';
 import { ApprovalRequestDialog } from '@/components/video-page/approval-request-dialog';
 import { ApprovalRequestsPanel } from '@/components/video-page/approval-requests-panel';
 import type {
+  VideoData,
   CommentMarker,
   PlayerAdapter,
   VideoPageCommentsActions,
@@ -108,6 +111,14 @@ function formatBunnyQualityLabel(
 export type VideoPageMode = 'dashboard' | 'watch';
 
 interface VideoPageContentProps {
+  upload?: {
+    video: VideoData;
+    file: File;
+    copy?: File;
+    header: React.ReactNode;
+    saving: boolean;
+    remove: (id: string) => void;
+  };
   mode: VideoPageMode;
   videoId: string;
   projectId?: string;
@@ -117,6 +128,7 @@ interface VideoPageContentProps {
 }
 
 export function VideoPageContent({
+  upload,
   mode,
   videoId,
   projectId: propProjectId,
@@ -188,7 +200,7 @@ export function VideoPageContent({
   const router = useRouter();
 
   const {
-    video,
+    video: savedVideo,
     setVideo,
     loading,
     error,
@@ -205,6 +217,7 @@ export function VideoPageContent({
     propProjectId,
   });
 
+  const video = upload?.video ?? savedVideo;
   const isGuest = video ? !video.isAuthenticated : false;
   const canInitializePlayer = mode !== 'watch' || !isGuest || guestNameConfirmed;
   const normalizedGuestName = guestName.trim();
@@ -381,7 +394,7 @@ export function VideoPageContent({
     videoRef,
     onCommentsChanged: refreshLiveComments,
     onVersionSelect: setActiveVersionId,
-    enabled: !!video && canInitializePlayer && !isImage,
+    enabled: !upload && !!video && canInitializePlayer && !isImage,
   });
   const saveLiveDrawing = useCallback(
     async (strokes: LiveStroke[], timestamp: number) => {
@@ -440,6 +453,7 @@ export function VideoPageContent({
 
   const {
     isReady,
+    openLocalFile,
     youtubeModuleRevision,
     bunnyPlaybackState,
     currentTime,
@@ -478,6 +492,9 @@ export function VideoPageContent({
     handleTimelinePointerMove,
     toggleFullscreen,
   } = useVideoPlayer({
+    reviewOwner: mode === 'dashboard' ? currentUserId : null,
+    uploadFile: upload?.file,
+    uploadCopy: upload?.copy,
     videoId,
     activeVersion,
     activeVersionId,
@@ -507,7 +524,13 @@ export function VideoPageContent({
 
   const presence = useVideoPresence({
     videoId,
-    enabled: !loading && !error && video?.id === videoId && !!activeVersion && canInitializePlayer,
+    enabled:
+      !upload &&
+      !loading &&
+      !error &&
+      video?.id === videoId &&
+      !!activeVersion &&
+      canInitializePlayer,
     isPlaying: !isImage && isPlaying,
     guestName: isGuest ? normalizedGuestName : undefined,
   });
@@ -658,8 +681,8 @@ export function VideoPageContent({
   }, [fetchApprovalCandidates, mode, showApprovalRequestDialog]);
 
   const {
-    commentText,
-    setCommentText,
+    commentText: savedText,
+    setCommentText: setSavedText,
     isSubmittingComment,
     isRecording,
     recordingTime,
@@ -747,6 +770,50 @@ export function VideoPageContent({
     fetchVersionComments,
     fetchAssets,
   });
+
+  // Only submitted notes go into the upload request. Carry unfinished text into
+  // the saved version without posting it or replacing another unsent note.
+  const commentText = upload ? (readReview(upload.file)?.draft ?? '') : savedText;
+  const setCommentText = upload
+    ? (draft: string) => updateReview(upload.file, { draft })
+    : setSavedText;
+  useEffect(() => {
+    if (!activeVersionId || mode !== 'dashboard' || !currentUserId) return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const draft = takeUploadDraft(activeVersionId, currentUserId);
+      if (draft) setSavedText((previous) => (previous ? previous + '\n' + draft : draft));
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeVersionId, currentUserId, mode, setSavedText]);
+
+  function addUploadComment() {
+    if (!upload) return;
+    const draft = readReview(upload.file);
+    const player = videoRef.current;
+    const content = commentText.trim();
+    if (!player?.videoWidth || !isReady || !content || draft?.saving) return;
+    const timestamp = player.currentTime;
+    if (
+      !Number.isFinite(timestamp) ||
+      timestamp < 0 ||
+      content.includes('\0') ||
+      timestamp >= 86400 ||
+      content.length > MAX_UPLOAD_COMMENT_LENGTH ||
+      (draft?.comments.length ?? 0) >= MAX_UPLOAD_COMMENTS
+    ) {
+      toast.error('Upload comment limit reached.');
+      return;
+    }
+    updateReview(upload.file, {
+      comments: [...(draft?.comments ?? []), { content, timestamp }],
+      time: timestamp,
+    });
+    setCommentText('');
+  }
 
   const setReviewVersionId = useCallback(
     (value: SetStateAction<string | null>) => {
@@ -898,7 +965,7 @@ export function VideoPageContent({
     isBunnyVersion && bunnyPlaybackState === 'processing' && !isReady;
   const isR2Version = activeVersion?.providerId === 'r2';
   const showBunnyErrorOverlay =
-    ((isBunnyVersion || isR2Version) && bunnyPlaybackState === 'error') ||
+    ((isBunnyVersion || isR2Version || upload !== undefined) && bunnyPlaybackState === 'error') ||
     (isBunnyVersion && bunnyPlayback.failed);
 
   const confirmGuestName = useCallback(() => {
@@ -1096,71 +1163,75 @@ export function VideoPageContent({
               </div>
             </div>
           )}
-          <VideoPageHeader
-            mode={mode}
-            mediaType={isImage ? 'IMAGE' : 'VIDEO'}
-            backHref={backHref}
-            title={video.title}
-            projectName={video.project.name}
-            projectLogoUrl={video.branding?.logoUrl ?? null}
-            isFullscreenMode={isFullscreenMode}
-            cursorIdle={cursorIdle}
-            isPlaying={isPlaying}
-            versions={video.versions}
-            activeVersion={activeVersion}
-            activeVersionId={activeVersionId}
-            onVersionSelect={headerActions.onVersionSelect}
-            versionSelectionLocked={liveReview.isJoined}
-            presenceControl={
-              <VideoPresence participants={presence.participants} status={presence.status} />
-            }
-            liveReviewControl={
-              <LiveReviewEntryControl
-                discovery={liveReview.discovery}
-                provider={activeProviderId}
-                isJoined={liveReview.isJoined}
-                busy={isCreatingVersion || liveReview.connectionStatus === 'connecting'}
-                error={liveReview.error}
-                onStart={liveReview.start}
-                onJoin={liveReview.join}
-              />
-            }
-            onDeleteCurrentVersionClick={headerActions.onDeleteCurrentVersionClick}
-            showDeleteVersionDialog={showDeleteVersionDialog}
-            setShowDeleteVersionDialog={setShowDeleteVersionDialog}
-            isDeletingVersion={isDeletingVersion}
-            onDeleteVersion={handleDeleteVersion}
-            videoCanDownload={!!video.canDownload}
-            isDownloadingVideo={isDownloadingVideo}
-            activeDownloadTarget={activeDownloadTarget}
-            onDownload={headerActions.onDownload}
-            projectId={projectId}
-            videoId={videoId}
-            directUploadsEnabled={directUploadsEnabled}
-            imageUploadsEnabled={imageUploadsEnabled}
-            showVersionDialog={showVersionDialog}
-            setShowVersionDialog={setShowVersionDialog}
-            newVersionMode={newVersionMode}
-            setNewVersionMode={setNewVersionMode}
-            newVersionUrl={newVersionUrl}
-            handleNewVersionUrlChange={handleNewVersionUrlChange}
-            newVersionUrlError={newVersionUrlError}
-            newVersionSource={newVersionSource}
-            newVersionFile={newVersionFile}
-            setNewVersionFile={setNewVersionFile}
-            newVersionLabel={newVersionLabel}
-            setNewVersionLabel={setNewVersionLabel}
-            newVersionUploadStatus={newVersionUploadStatus}
-            newVersionUploadProgress={newVersionUploadProgress}
-            isCreatingVersion={isCreatingVersion}
-            onCreateVersion={headerActions.onCreateVersion}
-            onOpenCompare={headerActions.onOpenCompare}
-            canRequestApproval={canRequestApproval}
-            canShareVideo={canShareVideo}
-            hasPendingApprovalRequest={!!activePendingRequest}
-            onOpenApprovalRequest={handleOpenApprovalRequestDialog}
-            onOpenApprovalsPanel={handleOpenApprovalsPanel}
-          />
+          {upload ? (
+            !isFullscreenMode && upload.header
+          ) : (
+            <VideoPageHeader
+              mode={mode}
+              mediaType={isImage ? 'IMAGE' : 'VIDEO'}
+              backHref={backHref}
+              title={video.title}
+              projectName={video.project.name}
+              projectLogoUrl={video.branding?.logoUrl ?? null}
+              isFullscreenMode={isFullscreenMode}
+              cursorIdle={cursorIdle}
+              isPlaying={isPlaying}
+              versions={video.versions}
+              activeVersion={activeVersion}
+              activeVersionId={activeVersionId}
+              onVersionSelect={headerActions.onVersionSelect}
+              versionSelectionLocked={liveReview.isJoined}
+              presenceControl={
+                <VideoPresence participants={presence.participants} status={presence.status} />
+              }
+              liveReviewControl={
+                <LiveReviewEntryControl
+                  discovery={liveReview.discovery}
+                  provider={activeProviderId}
+                  isJoined={liveReview.isJoined}
+                  busy={isCreatingVersion || liveReview.connectionStatus === 'connecting'}
+                  error={liveReview.error}
+                  onStart={liveReview.start}
+                  onJoin={liveReview.join}
+                />
+              }
+              onDeleteCurrentVersionClick={headerActions.onDeleteCurrentVersionClick}
+              showDeleteVersionDialog={showDeleteVersionDialog}
+              setShowDeleteVersionDialog={setShowDeleteVersionDialog}
+              isDeletingVersion={isDeletingVersion}
+              onDeleteVersion={handleDeleteVersion}
+              videoCanDownload={!!video.canDownload}
+              isDownloadingVideo={isDownloadingVideo}
+              activeDownloadTarget={activeDownloadTarget}
+              onDownload={headerActions.onDownload}
+              projectId={projectId}
+              videoId={videoId}
+              directUploadsEnabled={directUploadsEnabled}
+              imageUploadsEnabled={imageUploadsEnabled}
+              showVersionDialog={showVersionDialog}
+              setShowVersionDialog={setShowVersionDialog}
+              newVersionMode={newVersionMode}
+              setNewVersionMode={setNewVersionMode}
+              newVersionUrl={newVersionUrl}
+              handleNewVersionUrlChange={handleNewVersionUrlChange}
+              newVersionUrlError={newVersionUrlError}
+              newVersionSource={newVersionSource}
+              newVersionFile={newVersionFile}
+              setNewVersionFile={setNewVersionFile}
+              newVersionLabel={newVersionLabel}
+              setNewVersionLabel={setNewVersionLabel}
+              newVersionUploadStatus={newVersionUploadStatus}
+              newVersionUploadProgress={newVersionUploadProgress}
+              isCreatingVersion={isCreatingVersion}
+              onCreateVersion={headerActions.onCreateVersion}
+              onOpenCompare={headerActions.onOpenCompare}
+              canRequestApproval={canRequestApproval}
+              canShareVideo={canShareVideo}
+              hasPendingApprovalRequest={!!activePendingRequest}
+              onOpenApprovalRequest={handleOpenApprovalRequestDialog}
+              onOpenApprovalsPanel={handleOpenApprovalsPanel}
+            />
+          )}
 
           {isImage ? (
             <ImageReviewPlayer
@@ -1204,6 +1275,7 @@ export function VideoPageContent({
                 onRetryPlayback={liveReview.retryPlayback}
               />
               <PlayerCore
+                openLocalFile={openLocalFile}
                 liveOverlay={
                   liveReview.isJoined && liveReview.snapshot ? (
                     <LiveReviewCanvas
@@ -1307,6 +1379,7 @@ export function VideoPageContent({
         </div>
 
         <CommentsPane
+          uploading={!!upload}
           isImage={isImage}
           showComments={showComments}
           comments={comments}
@@ -1342,7 +1415,7 @@ export function VideoPageContent({
           isSubmittingEdit={isSubmittingEdit}
           availableTags={availableTags}
           handleEditComment={commentsActions.onEditComment}
-          handleDeleteComment={commentsActions.onDeleteComment}
+          handleDeleteComment={upload?.remove ?? commentsActions.onDeleteComment}
           playVoice={playVoice}
           downloadVoice={downloadVoice}
           downloadingVoiceIds={downloadingVoiceIds}
@@ -1386,38 +1459,44 @@ export function VideoPageContent({
           activePane={activeSidePane}
           setActivePane={setActiveSidePane}
           assetsPane={
-            <AssetsPane
-              videoId={videoId}
-              assets={assets}
-              isLoadingAssets={isLoadingAssets}
-              isCreatingAsset={isCreatingAsset}
-              deletingAssetIds={deletingAssetIds}
-              activeDownloadAssetId={activeDownloadAssetId}
-              canUploadAssets={canUploadAssets}
-              canDownloadAssets={canDownloadAssets}
-              getGuestUploadToken={getGuestUploadToken}
-              createAsset={createAsset}
-              deleteAsset={deleteAsset}
-              downloadAsset={downloadAsset}
-              downloadAllAssets={downloadAllAssets}
-              isDownloadingAll={isDownloadingAll}
-              hasMoreAssets={hasMoreAssets}
-              isLoadingMoreAssets={isLoadingMoreAssets}
-              loadMoreAssets={loadMoreAssets}
-              highlightedAssetId={highlightedAssetId}
-              onHighlightedAssetHandled={() => setHighlightedAssetId(null)}
-              assetToOpenId={assetToOpenId}
-              onAssetOpenHandled={() => setAssetToOpenId(null)}
-              directUploadProvider={directUploadProvider}
-              attachmentCommentCounts={attachmentCommentCounts}
-              onAttachmentCommentsChanged={() => void refreshAttachmentCommentCounts()}
-              guestName={isGuest ? normalizedGuestName : null}
-              driveImportProjectId={!isGuest && projectId ? projectId : null}
-              onDriveAssetsImported={refreshAssetsAfterDriveImport}
-            />
+            !upload && (
+              <AssetsPane
+                videoId={videoId}
+                assets={assets}
+                isLoadingAssets={isLoadingAssets}
+                isCreatingAsset={isCreatingAsset}
+                deletingAssetIds={deletingAssetIds}
+                activeDownloadAssetId={activeDownloadAssetId}
+                canUploadAssets={canUploadAssets}
+                canDownloadAssets={canDownloadAssets}
+                getGuestUploadToken={getGuestUploadToken}
+                createAsset={createAsset}
+                deleteAsset={deleteAsset}
+                downloadAsset={downloadAsset}
+                downloadAllAssets={downloadAllAssets}
+                isDownloadingAll={isDownloadingAll}
+                hasMoreAssets={hasMoreAssets}
+                isLoadingMoreAssets={isLoadingMoreAssets}
+                loadMoreAssets={loadMoreAssets}
+                highlightedAssetId={highlightedAssetId}
+                onHighlightedAssetHandled={() => setHighlightedAssetId(null)}
+                assetToOpenId={assetToOpenId}
+                onAssetOpenHandled={() => setAssetToOpenId(null)}
+                directUploadProvider={directUploadProvider}
+                attachmentCommentCounts={attachmentCommentCounts}
+                onAttachmentCommentsChanged={() => void refreshAttachmentCommentCounts()}
+                guestName={isGuest ? normalizedGuestName : null}
+                driveImportProjectId={!isGuest && projectId ? projectId : null}
+                onDriveAssetsImported={refreshAssetsAfterDriveImport}
+              />
+            )
           }
           composer={
             <CommentComposer
+              uploading={!!upload}
+              disabled={
+                !!upload && (!isReady || upload.saving || comments.length >= MAX_UPLOAD_COMMENTS)
+              }
               isImage={isImage}
               liveReviewActive={liveReview.isJoined}
               liveDrawingControls={
@@ -1453,7 +1532,7 @@ export function VideoPageContent({
               isAnnotating={isAnnotating}
               setAnnotationStrokes={setAnnotationStrokes}
               setIsAnnotating={setIsAnnotating}
-              handleAddComment={composerActions.onAddComment}
+              handleAddComment={upload ? addUploadComment : composerActions.onAddComment}
               isSubmittingComment={isSubmittingComment}
               startRecording={startRecording}
               handlePaste={handlePaste}

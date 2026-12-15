@@ -202,7 +202,7 @@ export function VideoCard({
       setVersionUrlError('');
       setVersionUploadProgress(0);
       try {
-        await uploadProjectVideo(projectId, versionFile, {
+        const savedId = await uploadProjectVideo(projectId, versionFile, {
           provider: directUploadProvider,
           targetVideoId: video.id,
           versionLabel: versionLabel.trim() || null,
@@ -213,7 +213,8 @@ export function VideoCard({
         setVersionUrl('');
         setVersionLabel('');
         setVersionSource(null);
-        router.refresh();
+        if (savedId) router.push(`/projects/${projectId}/videos/${savedId}`);
+        else router.refresh();
       } catch (error) {
         setVersionUrlError(error instanceof Error ? error.message : 'Failed to upload video');
       } finally {

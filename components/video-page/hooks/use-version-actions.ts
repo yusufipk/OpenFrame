@@ -2,7 +2,7 @@
 
 import { freezeReview, finishReview, readReview } from '@/lib/client/upload-review';
 import { offerReviewCopy } from '@/lib/client/review-copy';
-import { rememberLocalReview } from '@/lib/client/local-review';
+import { rememberLocalReview, forgetLocalReview } from '@/lib/client/local-review';
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import * as tus from 'tus-js-client';
@@ -166,7 +166,7 @@ export function useVersionActions({
           },
           onError: (error) => reject(new Error(`Upload failed: ${error.message}`)),
           onProgress: (bytesUploaded, bytesTotal) => {
-            const percentage = ((bytesUploaded / bytesTotal) * 100).toFixed(1);
+            const percentage = (Math.floor((bytesUploaded / bytesTotal) * 1000) / 10).toFixed(1);
             setNewVersionUploadProgress(Number(percentage));
             setNewVersionUploadStatus(`Uploading... ${percentage}%`);
           },
@@ -301,9 +301,15 @@ export function useVersionActions({
       const versionData = await res.json();
       const newVersion = versionData.data;
       if (mode === 'file' && versionFile && finalProviderId === 'bunny') {
-        rememberLocalReview(newVersion.id, versionFile, readReview(versionFile)?.time);
+        rememberLocalReview(
+          newVersion.id,
+          newVersion.uploadedById,
+          versionFile,
+          readReview(versionFile)?.time
+        );
       }
-      if (mode === 'file' && versionFile) finishReview(versionFile, true);
+      if (mode === 'file' && versionFile)
+        finishReview(versionFile, true, newVersion, finalProviderId === 'r2');
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));
@@ -385,6 +391,7 @@ export function useVersionActions({
         return { ...prev, versions: remaining };
       });
 
+      forgetLocalReview(versionToDelete);
       setShowDeleteVersionDialog(false);
       setVersionToDelete(null);
       toast.success('Version deleted');

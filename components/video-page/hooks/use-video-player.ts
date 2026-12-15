@@ -15,7 +15,17 @@ import {
   attachBunnyHls,
   isPendingBunnyStream,
 } from '@/components/video-page/hooks/bunny-stream-status';
-import { forgetLocalReview, localReviewFile, takeUploadTime } from '@/lib/client/local-review';
+import { matchesOriginal } from '@/lib/client/review-reload';
+import { readReview, takeR2Time, updateReview } from '@/lib/client/upload-review';
+import {
+  forgetLocalReview,
+  localReviewFile,
+  localVideoType,
+  localVideoUrl,
+  reconnectLocalReview,
+  rememberLocalReview,
+  takeUploadTime,
+} from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
@@ -67,6 +77,9 @@ const SHORT_CLIP_ORIGINAL_MAX_SECONDS = 20;
 const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 
 interface UseVideoPlayerParams {
+  reviewOwner?: string | null;
+  uploadFile?: File;
+  uploadCopy?: File;
   /** The review video's ID, not the provider's media ID. */
   videoId: string;
   activeVersion: Version | undefined;
@@ -112,6 +125,9 @@ interface UseVideoPlayerParams {
 }
 
 export function useVideoPlayer({
+  reviewOwner,
+  uploadFile,
+  uploadCopy,
   videoId,
   activeVersion,
   activeVersionId,
@@ -138,6 +154,8 @@ export function useVideoPlayer({
   autoOriginalAllowed = false,
   bunnySource,
 }: UseVideoPlayerParams) {
+  const [unplayable, setUnplayable] = useState<File>();
+  const localSource = uploadFile && uploadFile === unplayable ? uploadCopy : uploadFile;
   const bunnySourceRef = useRef(bunnySource);
   useEffect(() => {
     bunnySourceRef.current = bunnySource;
@@ -181,7 +199,7 @@ export function useVideoPlayer({
   const loopEnabledRef = useRef(false);
 
   useEffect(() => {
-    setLoopPreference({ videoId, enabled: readStoredLoopPreference(videoId) });
+    if (videoId) setLoopPreference({ videoId, enabled: readStoredLoopPreference(videoId) });
   }, [videoId]);
 
   // Keep native looping and the long-lived YouTube callback current without rebuilding
@@ -195,7 +213,7 @@ export function useVideoPlayer({
     if (playbackLocked || loopDisabled) return;
     const enabled = !isLoopEnabled;
     setLoopPreference({ videoId, enabled });
-    writeStoredLoopPreference(videoId, enabled);
+    if (videoId) writeStoredLoopPreference(videoId, enabled);
   }, [isLoopEnabled, loopDisabled, playbackLocked, videoId]);
   const [isMuted, setIsMuted] = useState(false);
   const [isFrameMode, setIsFrameMode] = useState(false);
@@ -401,10 +419,11 @@ export function useVideoPlayer({
     if (!activeProviderId) return;
     const isYoutube = activeProviderId === 'youtube';
     const isBunny = activeProviderId === 'bunny';
-    const isR2 = activeProviderId === 'r2';
+    const isLocal = activeProviderId === 'local' && !!uploadFile;
+    const isFileSource = activeProviderId === 'r2' || isLocal;
 
     if (isYoutube && !isApiLoaded) return;
-    if (!isYoutube && !isBunny && !isR2) return;
+    if (!isYoutube && !isBunny && !isFileSource) return;
 
     const currentVersionKey = `${activeProviderId ?? 'none'}:${activeVersionId ?? 'none'}`;
     const versionChanged = previousVersionKeyRef.current !== currentVersionKey;
@@ -637,6 +656,7 @@ export function useVideoPlayer({
           stopPreview = startReviewPreview({
             video: videoEl,
             versionId: activeVersionId,
+            owner: autoOriginalAllowed ? reviewOwner : null,
             retrying: retryAttempt > 0,
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
@@ -1054,9 +1074,11 @@ export function useVideoPlayer({
         if (
           (effectiveSourcePreference === 'auto' || !originalPickedHere) &&
           activeVersionId &&
-          localReviewFile(activeVersionId)
+          autoOriginalAllowed &&
+          reviewOwner &&
+          localReviewFile(activeVersionId, reviewOwner)
         ) {
-          const time = takeUploadTime(activeVersionId);
+          const time = takeUploadTime(activeVersionId, reviewOwner);
           if (time > 0 && !bunnySourceSwitchResumeRef.current)
             bunnySourceSwitchResumeRef.current = { time, wasPlaying: false };
           waitForStream();
@@ -1120,12 +1142,27 @@ export function useVideoPlayer({
             videoEl.load();
           },
         };
-      } else if (isR2) {
+      } else if (isFileSource) {
         const videoEl = videoRef.current;
         if (!videoEl) return;
 
         let cachedDuration = 0;
         let destroyed = false;
+        const blob = isLocal && localSource ? localVideoUrl(localSource) : undefined;
+        if (isLocal && !blob) {
+          setBunnyPlaybackState('error');
+          setUnplayable(uploadFile);
+          return;
+        }
+        const rememberPosition = () => {
+          if (
+            isLocal &&
+            videoEl.readyState >= 1 &&
+            videoEl.videoWidth &&
+            !readReview(uploadFile)?.saving
+          )
+            updateReview(uploadFile, { time: videoEl.currentTime });
+        };
 
         const syncDuration = () => {
           if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
@@ -1150,6 +1187,17 @@ export function useVideoPlayer({
 
         const onLoadedMetadata = () => {
           if (destroyed) return;
+          if (isLocal) {
+            if (!videoEl.videoWidth || !videoEl.videoHeight) {
+              onVideoError();
+              return;
+            }
+            const time = readReview(uploadFile)?.time;
+            if (time && time < videoEl.duration) videoEl.currentTime = time;
+          } else if (activeVersionId && reviewOwner) {
+            const time = takeR2Time(activeVersionId, reviewOwner);
+            if (time && time < videoEl.duration) videoEl.currentTime = time;
+          }
           setBunnyPlaybackState('none');
           if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
             setIsBunnyPortraitSource(videoEl.videoHeight > videoEl.videoWidth);
@@ -1181,6 +1229,7 @@ export function useVideoPlayer({
         };
 
         const onTimeUpdate = () => {
+          rememberPosition();
           if (!isDraggingRef.current) {
             setCurrentTime(videoEl.currentTime || 0);
           }
@@ -1189,6 +1238,12 @@ export function useVideoPlayer({
 
         const onVideoError = () => {
           if (destroyed) return;
+          if (isLocal) {
+            setIsReady(false);
+            setIsPlaying(false);
+            stopBunnyFrameTracking();
+            setUnplayable(uploadFile);
+          }
           setBunnyPlaybackState('error');
         };
 
@@ -1203,7 +1258,7 @@ export function useVideoPlayer({
           embedUrl.startsWith('/') && typeof window !== 'undefined'
             ? `${window.location.origin}${embedUrl}`
             : embedUrl;
-        videoEl.src = playbackSrc;
+        videoEl.src = blob ?? playbackSrc;
         videoEl.load();
 
         playerRef.current = {
@@ -1235,6 +1290,7 @@ export function useVideoPlayer({
           },
           destroy: () => {
             destroyed = true;
+            if (blob) URL.revokeObjectURL(blob);
             stopBunnyFrameTracking();
             videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
             videoEl.removeEventListener('play', onPlay);
@@ -1249,6 +1305,9 @@ export function useVideoPlayer({
       }
     };
 
+    if (isBunny && activeVersionId && reviewOwner && !autoOriginalAllowed)
+      forgetLocalReview(activeVersionId);
+    const reconnect = new AbortController();
     const timeout = setTimeout(() => {
       if (isYoutube) {
         if (window.YT?.Player) {
@@ -1256,12 +1315,21 @@ export function useVideoPlayer({
         } else {
           window.onYouTubeIframeAPIReady = initPlayer;
         }
-      } else if (isBunny || isR2) {
-        initPlayer();
+      } else if (isBunny || isFileSource) {
+        const waiting =
+          isBunny && activeVersionId && reviewOwner && autoOriginalAllowed
+            ? reconnectLocalReview(activeVersionId, reviewOwner, reconnect.signal)
+            : undefined;
+        if (waiting)
+          void waiting.then(() => {
+            if (!reconnect.signal.aborted) initPlayer();
+          });
+        else initPlayer();
       }
     }, 100);
 
     return () => {
+      reconnect.abort();
       clearTimeout(timeout);
       if (isYoutube) {
         window.onYouTubeIframeAPIReady = undefined;
@@ -1288,6 +1356,9 @@ export function useVideoPlayer({
     activeProviderId,
     activeVersionId,
     embedUrl,
+    reviewOwner,
+    uploadFile,
+    localSource,
     isApiLoaded,
     canInitializePlayer,
     formatBunnyQualityLabel,
@@ -1596,9 +1667,10 @@ export function useVideoPlayer({
   useEffect(() => {
     if (activeProviderId === 'r2-image') return;
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (document.querySelector('[data-slot="dialog-content"]')) {
-        return;
-      }
+      const dialogs = document.querySelectorAll('[data-slot="dialog-content"]');
+      if (activeProviderId === 'local') {
+        if (!dialogs[dialogs.length - 1]?.contains(videoRef.current)) return;
+      } else if (dialogs.length) return;
 
       if (isTypingTarget(e.target as HTMLElement)) {
         return;
@@ -1686,6 +1758,7 @@ export function useVideoPlayer({
     return () => window.removeEventListener('keydown', handleKeyDown);
   }, [
     activeProviderId,
+    videoRef,
     isPlaying,
     currentTime,
     duration,
@@ -1710,6 +1783,68 @@ export function useVideoPlayer({
       playerRef.current?.setPlaybackRate(speed);
     },
     [playbackLocked, playerRef]
+  );
+
+  const localCheck = useRef<AbortController | null>(null);
+  const canOpenLocal = Boolean(
+    reviewOwner &&
+    activeProviderId === 'bunny' &&
+    activeVersionId &&
+    autoOriginalAllowed &&
+    embedUrl &&
+    !isLocalPreview &&
+    !playbackLocked &&
+    bunnyPlaybackState === 'processing'
+  );
+  useEffect(() => {
+    if (!canOpenLocal) return;
+    const cancel = () => localCheck.current?.abort();
+    window.addEventListener('openframe:reviews-cleared', cancel);
+    return () => {
+      window.removeEventListener('openframe:reviews-cleared', cancel);
+      cancel();
+    };
+  }, [activeVersionId, canOpenLocal, reviewOwner]);
+  const openLocalFile = useCallback(
+    async (file: File) => {
+      if (!canOpenLocal || !activeVersionId || !reviewOwner) return;
+      if (!localVideoType(file)) {
+        toast.error('Choose a supported video file.');
+        return;
+      }
+      const grant = bunnySourceRef.current;
+      const base = grant?.getLatestBaseUrl();
+      if (!base) return;
+      localCheck.current?.abort();
+      const controller = new AbortController();
+      localCheck.current = controller;
+      try {
+        const match = await matchesOriginal(
+          file,
+          base + 'original',
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          grant?.refresh
+        );
+        if (controller.signal.aborted) return;
+        if (!match) {
+          toast.error('Choose the original file for this version.');
+          return;
+        }
+        const player = videoRef.current;
+        bunnySourceSwitchResumeRef.current = {
+          time: player?.currentTime || 0,
+          wasPlaying: player?.paused === false,
+        };
+        rememberLocalReview(activeVersionId, reviewOwner, file);
+        setOriginalPickedFor(null);
+        setBunnySourcePreference('auto');
+        setOriginalRetryNonce((n) => n + 1);
+      } catch {
+        if (!controller.signal.aborted)
+          toast.error('Could not verify this file against the original.');
+      }
+    },
+    [activeVersionId, canOpenLocal, reviewOwner, videoRef]
   );
 
   const handleQualityChange = useCallback(
@@ -1928,6 +2063,7 @@ export function useVideoPlayer({
   }, [activeDragging, playbackLocked, timeFromClientX, endScrub]);
 
   return {
+    openLocalFile: canOpenLocal ? openLocalFile : undefined,
     isReady,
     youtubeModuleRevision,
     bunnyPlaybackState,

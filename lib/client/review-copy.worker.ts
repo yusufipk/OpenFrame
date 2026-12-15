@@ -9,11 +9,12 @@ import {
   Mp4OutputFormat,
   Output,
 } from 'mediabunny';
-import { REVIEW_MAX_BYTES, reviewBitrate, REVIEW_JOB_MS } from '@/lib/review-copy';
+import { encodeReviewFrames, NativePlaybackError } from './review-native-encoder';
+import { REVIEW_MAX_BYTES, reviewBitrate } from '@/lib/review-copy';
 
 // BlobSource reads ranges on demand. Fragmented MP4 lets the browser store
 // completed fragments as Blobs without allocating a full-size output buffer.
-async function convert(file: File) {
+async function convert(file: File, software = false): Promise<void> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const [video, audio] = await Promise.all([
@@ -33,12 +34,6 @@ async function convert(file: File) {
           : 0;
     const bitrate = reviewBitrate(seconds, Number.isFinite(audioBits) ? audioBits : 192000);
     if (!bitrate) throw new Error('Preview duration exceeds size budget');
-    if ((await video.getCodec()) === 'hevc' && !(await video.canDecode())) {
-      // Only load a software decoder after opt-in, in the isolated worker.
-      const { registerHevcDecoder } = await import('@hevcjs/mediabunny-plugin');
-      await registerHevcDecoder({ force: true });
-    }
-    if (!(await video.canDecode())) throw new Error('Unsupported input video');
     const [width, height] = await Promise.all([video.getDisplayWidth(), video.getDisplayHeight()]);
     const scale = Math.min(1, 1280 / Math.max(width, height), 720 / Math.min(width, height));
     const parts: Blob[] = [];
@@ -53,6 +48,45 @@ async function convert(file: File) {
       })
     );
     const output = new Output({ format: new Mp4OutputFormat({ fastStart: 'fragmented' }), target });
+    const size = {
+      width: Math.max(2, Math.round((width * scale) / 2) * 2),
+      height: Math.max(2, Math.round((height * scale) / 2) * 2),
+      bitrate,
+    };
+    let previous = -1;
+    function progress(fraction: number) {
+      const percent = Math.min(100, Math.floor(fraction * 1000) / 10);
+      if (percent !== previous) {
+        previous = percent;
+        self.postMessage({ percent });
+      }
+    }
+    const finish = () => {
+      if (!bytes) throw new Error('Incomplete preview');
+      self.postMessage({ blob: new Blob(parts, { type: 'video/mp4' }) });
+    };
+    const needsHevcDecoder = (await video.getCodec()) === 'hevc' && !(await video.canDecode());
+    if (!software && needsHevcDecoder && (!audio || copyAudio)) {
+      try {
+        if (await encodeReviewFrames(output, video, audio, size, seconds, progress)) {
+          finish();
+          return;
+        }
+      } catch (error) {
+        // A partial MP4 cannot be reused. Restart once with a clean muxer.
+        await output.cancel().catch(() => {});
+        if (!(error instanceof NativePlaybackError)) throw error;
+        parts.length = 0;
+        return convert(file, true);
+      }
+    }
+    if (needsHevcDecoder) {
+      self.postMessage({ software: true });
+      // Only load a software decoder after opt-in, in the isolated worker.
+      const { registerHevcDecoder } = await import('@hevcjs/mediabunny-plugin');
+      await registerHevcDecoder({ force: true });
+    }
+    if (!(await video.canDecode())) throw new Error('Unsupported input video');
     const conversion = await Conversion.init({
       input,
       output,
@@ -61,10 +95,8 @@ async function convert(file: File) {
       showWarnings: false,
       video: {
         codec: 'avc',
-        width: Math.max(2, Math.round((width * scale) / 2) * 2),
-        height: Math.max(2, Math.round((height * scale) / 2) * 2),
+        ...size,
         fit: 'contain',
-        bitrate,
         keyFrameInterval: 2,
         forceTranscode: true,
         hardwareAcceleration: 'no-preference',
@@ -77,35 +109,24 @@ async function convert(file: File) {
       (audio && !conversion.utilizedTracks.includes(audio))
     )
       throw new Error('Missing preview track');
-    let previous = -1;
-    let tooSlow = false;
-    const start = performance.now();
-    conversion.onProgress = (progress) => {
-      const elapsed = (performance.now() - start) / 1000;
-      if (
-        elapsed >= 20 &&
-        progress > 0 &&
-        elapsed / progress > REVIEW_JOB_MS / 1000 &&
-        conversion.state === 'executing'
-      ) {
-        tooSlow = true;
-        void conversion.cancel();
-        return;
-      }
-      const percent = Math.floor(progress * 100);
-      if (percent !== previous) {
-        previous = percent;
-        self.postMessage({ percent });
-      }
-    };
+    conversion.onProgress = progress;
     await conversion.execute();
-    if (tooSlow || !bytes) throw new Error('Incomplete preview');
-    self.postMessage({ blob: new Blob(parts, { type: 'video/mp4' }) });
+    finish();
   } finally {
     input.dispose();
   }
 }
 
 self.onmessage = ({ data }: MessageEvent<File>) => {
-  void convert(data).catch(() => self.postMessage({ failed: true }));
+  void convert(data).catch((error: unknown) => {
+    const reason = error instanceof Error ? error.message : '';
+    const code = reason.includes('size')
+      ? 'size'
+      : reason.includes('codec') || reason.includes('track') || reason.includes('Unsupported')
+        ? 'codec'
+        : reason.includes('frames')
+          ? 'frames'
+          : 'conversion';
+    self.postMessage({ failed: true, code });
+  });
 };

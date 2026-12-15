@@ -172,7 +172,8 @@ test.describe('new cuts from the desktop', () => {
       ]);
     expect(await db.video.count({ where: { projectId: project.id } })).toBe(2);
     expect(await versionsOf(bystander.id)).toHaveLength(1);
-    await expect(fileCard(page, 'Drop target').getByText('v2', { exact: true })).toBeVisible();
+    await expect(page).toHaveURL(`/projects/${project.id}/videos/${target.id}`);
+    await expect(page.getByText('v2', { exact: true })).toBeVisible();
   });
 
   test('a file dropped between the cards still uploads as a new file', async ({
@@ -191,6 +192,10 @@ test.describe('new cuts from the desktop', () => {
       .poll(() => db.video.count({ where: { projectId: project.id } }), { timeout: 90_000 })
       .toBe(2);
     expect(await versionsOf(existing.id)).toHaveLength(1);
+    const uploaded = await db.video.findFirstOrThrow({
+      where: { projectId: project.id, NOT: { id: existing.id } },
+    });
+    await expect(page).toHaveURL(`/projects/${project.id}/videos/${uploaded.id}`);
   });
 
   test('the card menu adds a local file as a new version', async ({ page, seed, seededUser }) => {
@@ -208,6 +213,7 @@ test.describe('new cuts from the desktop', () => {
     await dialog.getByRole('button', { name: 'Add Version 2' }).click();
 
     await expect(dialog).toHaveCount(0, { timeout: 90_000 });
+    await expect(page).toHaveURL(`/projects/${project.id}/videos/${target.id}`);
     expect(await versionsOf(target.id)).toEqual([
       { versionNumber: 1, isActive: false, providerId: 'youtube' },
       { versionNumber: 2, isActive: true, providerId: 'r2' },

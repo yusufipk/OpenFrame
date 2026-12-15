@@ -32,6 +32,7 @@ async function hasSegments(master: string, signal: AbortSignal, refresh: () => v
 export function startReviewPreview({
   video,
   versionId,
+  owner,
   retrying = false,
   keepOriginal = false,
   playlist,
@@ -45,6 +46,7 @@ export function startReviewPreview({
 }: {
   video: HTMLVideoElement;
   versionId: string;
+  owner?: string | null;
   retrying?: boolean;
   keepOriginal?: boolean;
   playlist: () => string;
@@ -56,7 +58,7 @@ export function startReviewPreview({
   onSource: (source: 'local' | 'original' | 'copy' | null) => void;
   onReady: () => void;
 }) {
-  const file = keepOriginal ? undefined : localReviewFile(versionId);
+  const file = keepOriginal ? undefined : localReviewFile(versionId, owner);
   const blob = file && localVideoUrl(file);
   let url = keepOriginal ? originalUrl : (blob ?? previewUrl ?? (file ? undefined : originalUrl));
   if (file && !blob) forgetLocalReview(versionId);
@@ -165,6 +167,17 @@ export function startReviewPreview({
     else if (response?.listening) notificationTimer = setTimeout(waitForNotification, 2000);
   }
 
+  const clearLocal = () => {
+    if (!blob || url !== blob) return;
+    controller.abort();
+    clearTimeout(timer);
+    clearTimeout(notificationTimer);
+    onSource(null);
+    release();
+    video.removeAttribute('src');
+    video.load();
+  };
+  window.addEventListener('openframe:reviews-cleared', clearLocal, { signal });
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
   if (url) {

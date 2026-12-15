@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, useState, type ReactNode, type RefObject } from 'react';
+import { memo, useRef, useState, type ReactNode, type RefObject } from 'react';
 import {
   AlertCircle,
   Clock,
@@ -55,6 +55,7 @@ import type {
 const SHORT_SHOT_MAX_SECONDS = 20;
 
 interface PlayerCoreProps {
+  openLocalFile?: (file: File) => void;
   liveOverlay?: ReactNode;
   activeVersionId: string | null;
   activeProviderId: string | undefined;
@@ -146,6 +147,7 @@ interface PlayerCoreProps {
 }
 
 export const PlayerCore = memo(function PlayerCore({
+  openLocalFile,
   activeVersionId,
   activeProviderId,
   embedUrl,
@@ -222,6 +224,7 @@ export const PlayerCore = memo(function PlayerCore({
   commentMarkers,
   liveOverlay,
 }: PlayerCoreProps) {
+  const filePicker = useRef<HTMLInputElement>(null);
   const isShortShot =
     Number.isFinite(duration) && duration > 0 && duration <= SHORT_SHOT_MAX_SECONDS;
   const qualityHint = useQualityHint(activeProviderId === 'bunny');
@@ -238,6 +241,21 @@ export const PlayerCore = memo(function PlayerCore({
     : {};
   return (
     <>
+      {openLocalFile && (
+        <input
+          key={activeVersionId}
+          hidden
+          type="file"
+          ref={filePicker}
+          accept="video/*,.mov,.mkv"
+          aria-label="Local original"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = '';
+            if (file) openLocalFile(file);
+          }}
+        />
+      )}
       <div
         ref={videoContainerRef}
         className={cn(
@@ -254,7 +272,9 @@ export const PlayerCore = memo(function PlayerCore({
         onMouseLeave={handleVideoMouseLeave}
       >
         <div className={cn('relative w-full h-full', isFullscreenMode && 'absolute inset-0')}>
-          {activeProviderId === 'bunny' || activeProviderId === 'r2' ? (
+          {activeProviderId === 'bunny' ||
+          activeProviderId === 'r2' ||
+          activeProviderId === 'local' ? (
             <div
               ref={bunnyViewportRef}
               className="absolute inset-0 flex items-center justify-center bg-black"
@@ -271,6 +291,7 @@ export const PlayerCore = memo(function PlayerCore({
                 }
               >
                 <video
+                  aria-label={activeProviderId === 'local' ? 'Local preview' : undefined}
                   key={activeVersionId}
                   ref={videoRef}
                   className="w-full h-full object-contain border-0 bg-black"
@@ -363,9 +384,11 @@ export const PlayerCore = memo(function PlayerCore({
                   Unable To Load Video
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  {activeProviderId === 'r2'
-                    ? 'This video file could not be loaded. Try refreshing the page or re-uploading the version.'
-                    : 'The Bunny stream is unavailable right now. Please refresh this page in a moment.'}
+                  {activeProviderId === 'local'
+                    ? 'This browser can’t play the local file.'
+                    : activeProviderId === 'r2'
+                      ? 'This video file could not be loaded. Try refreshing the page or re-uploading the version.'
+                      : 'The Bunny stream is unavailable right now. Please refresh this page in a moment.'}
                 </p>
               </div>
             </div>
@@ -551,6 +574,11 @@ export const PlayerCore = memo(function PlayerCore({
                   >
                     Original
                   </DropdownMenuItem>
+                  {openLocalFile && (
+                    <DropdownMenuItem onSelect={() => filePicker.current?.click()}>
+                      Open local file
+                    </DropdownMenuItem>
+                  )}
                   {qualityOptions.length > 0 && <DropdownMenuSeparator />}
                   {qualityOptions.map((option) => (
                     <DropdownMenuItem
@@ -567,7 +595,7 @@ export const PlayerCore = memo(function PlayerCore({
               </DropdownMenu>
             )}
 
-            {activeProviderId && activeProviderId !== 'direct' && (
+            {activeProviderId && activeProviderId !== 'local' && activeProviderId !== 'direct' && (
               <SubtitleControls
                 subtitles={subtitleTracks}
                 activeSubtitleLanguage={activeSubtitleLanguage}
@@ -651,6 +679,11 @@ export const PlayerCore = memo(function PlayerCore({
                       >
                         Original
                       </DropdownMenuItem>
+                      {openLocalFile && (
+                        <DropdownMenuItem onSelect={() => filePicker.current?.click()}>
+                          Open local file
+                        </DropdownMenuItem>
+                      )}
                       {qualityOptions.map((option) => (
                         <DropdownMenuItem
                           key={option.level}

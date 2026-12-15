@@ -112,8 +112,13 @@ test('an upload that fails at the storage PUT leaves the form up and creates not
   // being broken.
   await page.unroute(STORAGE_GLOB);
   await page.getByRole('button', { name: 'Add Video', exact: true }).click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}$`), { timeout: 90_000 });
-  await expect(page.getByRole('heading', { name: 'Doomed Upload', level: 3 })).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/(?!new$)[^/]+$`), {
+    timeout: 90_000,
+  });
+  const created = await db.video.findFirstOrThrow({
+    where: { projectId: project.id, title: 'Doomed Upload' },
+  });
+  await expect(page).toHaveURL(`/projects/${project.id}/videos/${created.id}`);
 });
 
 test('a bulk delete that comes back 500 says so and leaves every video in place', async ({

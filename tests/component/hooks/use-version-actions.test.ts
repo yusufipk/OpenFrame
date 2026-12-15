@@ -110,6 +110,7 @@ function makeVideo(): VideoData {
 
 /** What the versions POST answers with on success. */
 const createdVersion = {
+  uploadedById: 'user1',
   id: 'ver-new',
   versionNumber: 4,
   versionLabel: null,
@@ -479,7 +480,7 @@ describe('useVersionActions uploading a file to Bunny', () => {
 
     const file = makeFile();
     await createFromFile(harness, file);
-    expect(localReviewFile(createdVersion.id)).toBe(file);
+    expect(localReviewFile(createdVersion.id, 'user1')).toBe(file);
 
     expect(bodyOf(callsTo(VERSIONS_URL, 'POST')[0])).toEqual({
       videoUrl: 'https://iframe.mediadelivery.net/embed/1234/bunny-vid',

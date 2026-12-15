@@ -1,5 +1,7 @@
 'use client';
 
+import { clearLocalReviews } from '@/lib/client/local-review';
+
 import { useState, useEffect, Suspense } from 'react';
 import Link from 'next/link';
 import { useRouter, useSearchParams } from 'next/navigation';
@@ -107,6 +109,7 @@ function LoginFormInner({ googleEnabled, githubEnabled }: LoginFormInnerProps) {
 
       // `result.url` is whatever next-auth resolved, so it is sanitized again here — and
       // re-checked at the sink, because `router.push` happily leaves the origin.
+      clearLocalReviews();
       const destination = getSafeCallbackUrl(result?.url || callbackUrl);
       router.push(isSafeRelativePath(destination) ? destination : '/dashboard');
       router.refresh();
@@ -120,6 +123,7 @@ function LoginFormInner({ googleEnabled, githubEnabled }: LoginFormInnerProps) {
   const handleOAuthLogin = async (provider: string) => {
     setOauthLoading(provider);
     setError('');
+    clearLocalReviews();
     await signIn(provider, { callbackUrl });
   };
 

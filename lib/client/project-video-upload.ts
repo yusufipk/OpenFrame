@@ -103,7 +103,11 @@ async function saveUploadedVideo(
   );
   const payload = (await response.json().catch(() => null)) as {
     error?: string;
-    data?: { id?: string; versions?: { id?: string }[] };
+    data?: {
+      id?: string;
+      uploadedById?: string;
+      versions?: { id?: string; uploadedById?: string }[];
+    };
   } | null;
   if (!response.ok) {
     throw apiRequestError(
@@ -111,13 +115,13 @@ async function saveUploadedVideo(
       targetVideoId ? 'Failed to create version' : 'Failed to create video'
     );
   }
-  const versionId = targetVideoId ? payload?.data?.id : payload?.data?.versions?.[0]?.id;
+  const savedVersion = targetVideoId ? payload?.data : payload?.data?.versions?.[0];
+  const versionId = savedVersion?.id;
   const reviewed = readReview(localFile);
-  if (versionId && bunny) rememberLocalReview(versionId, localFile, reviewed?.time);
-  finishReview(localFile, true);
-  return reviewed?.comments.length || reviewed?.time
-    ? (targetVideoId ?? payload?.data?.id)
-    : undefined;
+  if (versionId && bunny && savedVersion.uploadedById)
+    rememberLocalReview(versionId, savedVersion.uploadedById, localFile, reviewed?.time);
+  finishReview(localFile, true, savedVersion, !bunny);
+  return targetVideoId ?? payload?.data?.id;
 }
 
 export async function uploadProjectVideo(
@@ -260,7 +264,7 @@ export async function uploadProjectVideo(
           reject(new Error(error.message));
         },
         onProgress: (bytesUploaded, bytesTotal) => {
-          const percentage = Number(((bytesUploaded / bytesTotal) * 100).toFixed(1));
+          const percentage = Math.floor((bytesUploaded / bytesTotal) * 1000) / 10;
           onProgress?.(percentage);
           onStatus?.(`Uploading... ${percentage}%`);
         },

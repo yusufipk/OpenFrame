@@ -1,11 +1,18 @@
 'use client';
+import { clearUploadHandoffs } from './upload-review';
 
+import {
+  clearReviewTickets,
+  releaseReview,
+  restoreOnReload,
+  shareForReload,
+} from './review-reload';
 import {
   getVideoExtensionFromFileName,
   getVideoMimeFromExtension,
 } from '@/lib/video-upload-validation';
 
-function localVideoType(file: File) {
+export function localVideoType(file: File) {
   const extension = getVideoExtensionFromFileName(file.name);
   return extension && getVideoMimeFromExtension(extension);
 }
@@ -30,34 +37,97 @@ export function localVideoUrl(file: File): string | undefined {
 // File handles stay in this tab. Never persist the contents or a blob URL.
 const recent = new Map<
   string,
-  { file: File; time: number; timer: ReturnType<typeof setTimeout> }
+  { owner: string; file: File; time: number; until: number; timer: ReturnType<typeof setTimeout> }
 >();
 
 export function forgetLocalReview(versionId: string) {
   clearTimeout(recent.get(versionId)?.timer);
   recent.delete(versionId);
+  releaseReview(versionId);
 }
 
-export function rememberLocalReview(versionId: string, file: File, time = 0) {
+export function rememberLocalReview(versionId: string, owner: string, file: File, time = 0) {
   forgetLocalReview(versionId);
-  if (!localVideoType(file)) return;
+  cacheFile(versionId, owner, file, time, Date.now() + 2 * 60 * 60 * 1000);
+}
+
+function cacheFile(versionId: string, owner: string, file: File, time: number, until: number) {
+  if (!owner || !localVideoType(file)) return;
   const oldest = recent.keys().next().value;
   if (recent.size >= 8 && oldest) forgetLocalReview(oldest);
   recent.set(versionId, {
+    owner,
     file,
     time,
-    timer: setTimeout(() => forgetLocalReview(versionId), 2 * 60 * 60 * 1000),
+    until,
+    timer: setTimeout(() => forgetLocalReview(versionId), until - Date.now()),
   });
 }
 
-export function localReviewFile(versionId: string) {
-  return recent.get(versionId)?.file;
+// Background tabs may wake up before their expiry timers run.
+function currentReview(versionId: string) {
+  const entry = recent.get(versionId);
+  if (entry && entry.until <= Date.now()) {
+    forgetLocalReview(versionId);
+    return;
+  }
+  return entry;
 }
 
-export function takeUploadTime(versionId: string) {
-  const entry = recent.get(versionId);
-  if (!entry) return 0;
+export function localReviewFile(versionId: string, owner?: string | null) {
+  const entry = currentReview(versionId);
+  return owner && entry?.owner === owner ? entry.file : undefined;
+}
+
+export function takeUploadTime(versionId: string, owner: string) {
+  const entry = currentReview(versionId);
+  if (!entry || entry.owner !== owner) return 0;
   const time = entry.time;
   entry.time = 0;
   return time;
+}
+
+function clearReviews() {
+  clearUploadHandoffs();
+  for (const id of recent.keys()) forgetLocalReview(id);
+  clearReviewTickets();
+  window.dispatchEvent(new Event('openframe:reviews-cleared'));
+}
+
+const resetKey = 'openframe:reset-local-reviews';
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === resetKey) clearReviews();
+  });
+}
+
+export function clearLocalReviews() {
+  clearReviews();
+  try {
+    localStorage.setItem(resetKey, crypto.getRandomValues(new Uint32Array(4)).join('-'));
+  } catch {
+    /* Storage may be disabled. */
+  }
+}
+
+// Called only after the playback endpoint has authorized this version.
+export function reconnectLocalReview(version: string, owner: string, signal: AbortSignal) {
+  const entry = currentReview(version);
+  if (entry && entry.owner !== owner) {
+    forgetLocalReview(version);
+    return;
+  }
+  if (entry) {
+    shareForReload(version, owner, entry.file, entry.until);
+    return;
+  }
+  return restoreOnReload(version, owner, signal)?.then((result) => {
+    // The account can reset between delivery of the worker reply and this callback.
+    if (!result?.isCurrent()) return;
+    if (signal.aborted || recent.has(version) || result.until <= Date.now()) {
+      result.detach();
+      return;
+    }
+    cacheFile(version, owner, result.file, 0, result.until);
+  });
 }

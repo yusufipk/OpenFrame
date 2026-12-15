@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { offerReviewCopy, readCopyOffer } from '@/lib/client/review-copy';
 
+import { sendReviewFrames } from '@/lib/client/review-copy-frames';
+import { unloadGuardCount } from '@/lib/client/unload-guard';
+vi.mock('@/lib/client/review-copy-frames', () => ({ sendReviewFrames: vi.fn() }));
 import { reviewBitrate } from '@/lib/review-copy';
 it('fits an hour in the output budget without starving short clips', () => {
   expect(reviewBitrate(1261)).toBe(2400000);
@@ -29,6 +32,7 @@ describe('720p opt-in', () => {
     vi.stubGlobal('fetch', vi.fn());
   });
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     vi.clearAllMocks();
   });
@@ -66,6 +70,52 @@ describe('720p opt-in', () => {
         headers: { 'content-type': 'video/mp4', 'if-none-match': '*' },
       })
     );
+  });
+  it('keeps a slow preview running after 20 seconds and reports a real timeout', () => {
+    vi.useFakeTimers();
+    const file = { size: 8000000000 } as File;
+    const job = offerReviewCopy(file, grant)!;
+    readCopyOffer(file)?.action?.();
+    workers[0].onmessage?.({ data: { nextFrame: true } });
+    vi.advanceTimersByTime(21000);
+    workers[0].onmessage?.({ data: { percent: 0.3 } });
+    expect(readCopyOffer(file)?.label).toContain('0.3%');
+    expect(job.requested()).toBe(true);
+    vi.advanceTimersByTime(30 * 60000 - 21000);
+    expect(readCopyOffer(file)?.label).toContain('timed out');
+    expect(job.requested()).toBe(false);
+    expect(terminate).toHaveBeenCalledOnce();
+  });
+  it('stops the native decoder on software recovery but keeps the unload guard until cancellation', () => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    const file = { size: 8000000000 } as File;
+    const job = offerReviewCopy(file, grant)!;
+    readCopyOffer(file)?.action?.();
+    try {
+      workers[0].onmessage?.({ data: { readFrames: true } });
+      const signal = vi.mocked(sendReviewFrames).mock.calls[0][2];
+      expect(signal.aborted).toBe(false);
+      job.finish();
+      workers[0].onmessage?.({ data: { software: true } });
+      expect(signal.aborted).toBe(true);
+      expect(unloadGuardCount()).toBe(1);
+      workers[0].onmessage?.({ data: { percent: 3 } });
+      expect(readCopyOffer(file)?.label).toBe('Creating 720p preview · 3%');
+    } finally {
+      job.cancel();
+    }
+    expect(unloadGuardCount()).toBe(0);
+  });
+  it('distinguishes a rejected preview upload from an encoding failure', async () => {
+    const file = { size: 8000000000 } as File;
+    offerReviewCopy(file, grant);
+    readCopyOffer(file)?.action?.();
+    vi.mocked(fetch).mockResolvedValueOnce(new Response(null, { status: 409 }));
+    workers[0].onmessage?.({ data: { blob: new Blob(['copy']) } });
+    await vi.waitFor(() => expect(readCopyOffer(file)?.label).toContain('Could not upload'));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(readCopyOffer(file)?.localCopy?.name).toBe('preview.mp4');
   });
   it('starts only on consent, stops on cancel and ignores a late result', async () => {
     const file = { size: 7000000001 } as File;

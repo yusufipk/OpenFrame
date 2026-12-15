@@ -48,8 +48,20 @@ test('a video file is uploaded to object storage and a second version is added',
   const held = new Promise<void>((resolve) => {
     release = resolve;
   });
+  let releaseSave!: () => void;
+  const saving = new Promise<void>((resolve) => {
+    releaseSave = resolve;
+  });
+  let saves = 0;
   let puts = 0;
   await page.route('**/*', async (route) => {
+    if (
+      route.request().method() === 'POST' &&
+      new URL(route.request().url()).pathname === `/api/projects/${project.id}/videos`
+    ) {
+      saves++;
+      await saving;
+    }
     if (route.request().method() === 'PUT') {
       puts++;
       await held;
@@ -64,25 +76,49 @@ test('a video file is uploaded to object storage and a second version is added',
     const preview = page.getByLabel('Local preview');
     await expect(preview).toBeVisible();
     await expect(preview).toHaveAttribute('src', /^blob:/);
-    await preview.evaluate((el) => (el as HTMLVideoElement).play());
+    await expect(preview).not.toHaveAttribute('controls');
+    const review = page.getByRole('dialog', { name: 'sample.mp4' });
+    await expect(review.getByTitle('Toggle frame step mode')).toBeVisible();
+    await expect(review.getByRole('button', { name: 'Loop playback' })).toBeVisible();
+    await expect
+      .poll(() => preview.evaluate((el) => (el as HTMLVideoElement).readyState))
+      .toBeGreaterThan(0);
+    await page.keyboard.press('Space');
     await expect
       .poll(() => preview.evaluate((el) => (el as HTMLVideoElement).currentTime))
       .toBeGreaterThan(0);
-    const review = page.getByRole('dialog', { name: 'sample.mp4' });
+    await page.keyboard.press('Space');
+    await expect(preview).toHaveJSProperty('paused', true);
     await expect(review.getByText(/^Uploading/)).toBeVisible();
     await expect(review.getByRole('button', { name: 'Create & upload' })).toHaveCount(0);
-    await review.getByLabel('Upload comment').fill('Trim the opening shot');
+    await review.getByPlaceholder('Add a comment...').fill('Trim the opening shot');
     await review.getByRole('button', { name: 'Add comment' }).click();
+    await expect(review.getByText('Trim the opening shot')).toBeVisible();
+    await expect(review.getByTitle('Jump to this timestamp')).toBeVisible();
+    await expect(review.getByTitle('Record voice comment')).toHaveCount(0);
+    await review.getByPlaceholder('Add a comment...').fill('Draft for later');
+    await review.getByRole('button', { name: 'Back to upload' }).click();
+    await page.getByRole('button', { name: 'Review upload' }).click();
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
   } finally {
     release();
   }
 
+  try {
+    await expect.poll(() => saves).toBe(1);
+    await expect(page.getByText('Saving video and comments…', { exact: true })).toBeVisible();
+    await expect(page.getByPlaceholder('Add a comment...')).toBeDisabled();
+    await expect(page.getByText('Upload complete', { exact: true })).toHaveCount(0);
+  } finally {
+    releaseSave();
+  }
   await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/(?!new$)[^/]+$`), {
     timeout: 90000,
   });
+  await expect(page.getByPlaceholder('Add a comment...')).toHaveValue('Draft for later');
   await page.reload();
   await expect(page.getByText('Trim the opening shot').first()).toBeVisible();
+  await expect(page.getByText('Draft for later', { exact: true })).toHaveCount(0);
 
   // --- second version ------------------------------------------------------
 
