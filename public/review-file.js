@@ -4,14 +4,23 @@ let saved;
 let expiry;
 self.onconnect = ({ ports: [port] }) => {
   port.onmessage = ({ data }) => {
+    if (!data || typeof data !== 'object') return;
     const { version, owner } = data;
+    if (typeof version !== 'string' || !version || typeof owner !== 'string' || !owner) return;
     if (data.action === 'store' && !saved && data.file instanceof File) {
-      saved = { version, owner, file: data.file, until: data.until };
-      expiry = setTimeout(() => self.close(), Math.min(7200000, data.until - Date.now()));
+      if (!Number.isFinite(data.until) || data.until <= Date.now()) return;
+      saved = {
+        version,
+        owner,
+        file: data.file,
+        until: Math.min(data.until, Date.now() + 7200000),
+      };
+      expiry = setTimeout(() => self.close(), saved.until - Date.now());
       return;
     }
     const matches = saved && saved.version === version && saved.owner === owner;
-    if (data.action === 'clear' && matches) {
+    if (!saved || saved.until <= Date.now() || (data.action === 'clear' && matches)) {
+      port.postMessage(null);
       clearTimeout(expiry);
       saved = undefined;
       self.close();

@@ -725,7 +725,7 @@ test('a matching local cut survives reload until Bunny is ready', async ({
   await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
   const picker = page.getByLabel('Local original');
   const wrong = Buffer.from(LONG_ORIGINAL);
-  wrong[0] ^= 1;
+  wrong[wrong.length - 1] ^= 1;
   await picker.setInputFiles({ name: 'other.mp4', mimeType: 'video/mp4', buffer: wrong });
   await expect(page.getByText('Choose the original file for this version.')).toBeVisible();
   await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
@@ -740,10 +740,16 @@ test('a matching local cut survives reload until Bunny is ready', async ({
   await page.reload();
   await expect(qualityButton(page)).toHaveText('Quality Local');
   await expect.poll(() => videoSource(page)).toMatch(/^blob:/);
+  await expect
+    .poll(() => page.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth))
+    .toBeGreaterThan(0);
+  await expect(picker).toHaveCount(0);
   expect(requests.slice(before)).not.toContain('original');
   ready = true;
   await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
   await expect
     .poll(() => page.evaluate(() => sessionStorage.getItem('openframe:review-reload')))
     .toBeNull();
+  await expect(qualityButton(page)).toHaveText('Quality Auto');
+  await expect(picker).toHaveCount(0);
 });

@@ -119,6 +119,7 @@ function renderPlayer(overrides: Partial<Params> = {}, fireMetadata = true) {
 
   const params: Params = {
     videoId: 'review-video-1',
+    reviewOwner: 'user1',
     activeVersion: makeVersion(),
     activeVersionId: 'ver1',
     activeProviderId: 'r2',
@@ -437,7 +438,7 @@ describe('local Bunny upload handoff', () => {
     'keeps the playhead and paused=%s after a ready callback',
     async (paused) => {
       const file = new File(['video'], 'review.mp4');
-      rememberLocalReview('ver1', file);
+      rememberLocalReview('ver1', 'user1', file);
       onTestFinished(() => {
         forgetLocalReview('ver1');
         vi.unstubAllGlobals();
@@ -472,7 +473,7 @@ describe('local Bunny upload handoff', () => {
       expect(video.src).toBe(`blob:${window.location.origin}/local-cut`);
       expect(result.current.isLocalPreview).toBe(true);
       expect(result.current.autoPlaysOriginal).toBe(false);
-      expect(localReviewFile('ver1')).toBe(file);
+      expect(localReviewFile('ver1', 'user1')).toBe(file);
       video.currentTime = 23.75;
       if (!paused) startPlayback(video);
       await act(async () => {
@@ -483,7 +484,7 @@ describe('local Bunny upload handoff', () => {
       });
       expect(video.src).toContain('/v/playlist.m3u8');
       expect(result.current.isLocalPreview).toBe(false);
-      expect(localReviewFile('ver1')).toBe(file);
+      expect(localReviewFile('ver1', 'user1')).toBe(file);
       video.currentTime = 0;
       video.paused = true;
       video.readyState = 0;
@@ -508,11 +509,11 @@ describe('local Bunny upload handoff', () => {
         await vi.advanceTimersByTimeAsync(1);
       });
       expect(video.src).toContain('/v/playlist.m3u8');
-      expect(localReviewFile('ver1')).toBe(file);
+      expect(localReviewFile('ver1', 'user1')).toBe(file);
       video.currentTime = 0;
       video.paused = true;
       act(() => video.fire('loadedmetadata'));
-      expect(localReviewFile('ver1')).toBeUndefined();
+      expect(localReviewFile('ver1', 'user1')).toBeUndefined();
       expect(video.currentTime).toBe(23.75);
       expect(video.paused).toBe(paused);
     }

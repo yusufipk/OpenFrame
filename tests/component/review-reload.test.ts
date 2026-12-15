@@ -1,3 +1,9 @@
+import {
+  localReviewFile,
+  rememberLocalReview,
+  clearLocalReviews,
+  reconnectLocalReview,
+} from '@/lib/client/local-review';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { clearReviewTickets, restoreOnReload, shareForReload } from '@/lib/client/review-reload';
 
@@ -6,6 +12,20 @@ describe('reload bridge', () => {
     clearReviewTickets();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+  it('does not read or rebind an upload from a different account', () => {
+    const file = new File(['clip'], 'cut.mov');
+    rememberLocalReview('v', 'u1', file);
+    expect(localReviewFile('v', 'u1')).toBe(file);
+    expect(localReviewFile('v', null)).toBeUndefined();
+    expect(localReviewFile('v', 'u2')).toBeUndefined();
+    reconnectLocalReview('v', 'u2', new AbortController().signal);
+    expect(localReviewFile('v', 'u2')).toBeUndefined();
+    expect(localReviewFile('v', 'u1')).toBeUndefined();
+    rememberLocalReview('v', 'u1', file);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'openframe:reset-local-reviews' }));
+    expect(localReviewFile('v', 'u1')).toBeUndefined();
+    clearLocalReviews();
   });
   it('keeps file bytes out of storage and never reconnects another user, version or new navigation', () => {
     const create = vi.fn();

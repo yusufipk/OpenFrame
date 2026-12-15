@@ -20,6 +20,7 @@ import { readReview, takeR2Time, updateReview } from '@/lib/client/upload-review
 import {
   forgetLocalReview,
   localReviewFile,
+  localVideoType,
   localVideoUrl,
   reconnectLocalReview,
   rememberLocalReview,
@@ -655,6 +656,7 @@ export function useVideoPlayer({
           stopPreview = startReviewPreview({
             video: videoEl,
             versionId: activeVersionId,
+            owner: autoOriginalAllowed ? reviewOwner : null,
             retrying: retryAttempt > 0,
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
@@ -1072,9 +1074,11 @@ export function useVideoPlayer({
         if (
           (effectiveSourcePreference === 'auto' || !originalPickedHere) &&
           activeVersionId &&
-          localReviewFile(activeVersionId)
+          autoOriginalAllowed &&
+          reviewOwner &&
+          localReviewFile(activeVersionId, reviewOwner)
         ) {
-          const time = takeUploadTime(activeVersionId);
+          const time = takeUploadTime(activeVersionId, reviewOwner);
           if (time > 0 && !bunnySourceSwitchResumeRef.current)
             bunnySourceSwitchResumeRef.current = { time, wasPlaying: false };
           waitForStream();
@@ -1301,6 +1305,8 @@ export function useVideoPlayer({
       }
     };
 
+    if (isBunny && activeVersionId && reviewOwner && !autoOriginalAllowed)
+      forgetLocalReview(activeVersionId);
     const reconnect = new AbortController();
     const timeout = setTimeout(() => {
       if (isYoutube) {
@@ -1311,7 +1317,7 @@ export function useVideoPlayer({
         }
       } else if (isBunny || isFileSource) {
         const waiting =
-          isBunny && activeVersionId && reviewOwner
+          isBunny && activeVersionId && reviewOwner && autoOriginalAllowed
             ? reconnectLocalReview(activeVersionId, reviewOwner, reconnect.signal)
             : undefined;
         if (waiting)
@@ -1793,8 +1799,13 @@ export function useVideoPlayer({
   useEffect(() => () => localCheck.current?.abort(), [activeVersionId, canOpenLocal, reviewOwner]);
   const openLocalFile = useCallback(
     async (file: File) => {
-      if (!canOpenLocal || !activeVersionId) return;
-      const base = bunnySourceRef.current?.getLatestBaseUrl();
+      if (!canOpenLocal || !activeVersionId || !reviewOwner) return;
+      if (!localVideoType(file)) {
+        toast.error('Choose a supported video file.');
+        return;
+      }
+      const grant = bunnySourceRef.current;
+      const base = grant?.getLatestBaseUrl();
       if (!base) return;
       localCheck.current?.abort();
       const controller = new AbortController();
@@ -1803,7 +1814,8 @@ export function useVideoPlayer({
         const match = await matchesOriginal(
           file,
           base + 'original',
-          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)])
+          AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
+          grant.refresh
         );
         if (controller.signal.aborted) return;
         if (!match) {
@@ -1815,7 +1827,7 @@ export function useVideoPlayer({
           time: player?.currentTime || 0,
           wasPlaying: player?.paused === false,
         };
-        rememberLocalReview(activeVersionId, file);
+        rememberLocalReview(activeVersionId, reviewOwner, file);
         setOriginalPickedFor(null);
         setBunnySourcePreference('auto');
         setOriginalRetryNonce((n) => n + 1);
@@ -1824,7 +1836,7 @@ export function useVideoPlayer({
           toast.error('Could not verify this file against the original.');
       }
     },
-    [activeVersionId, canOpenLocal, videoRef]
+    [activeVersionId, canOpenLocal, reviewOwner, videoRef]
   );
 
   const handleQualityChange = useCallback(

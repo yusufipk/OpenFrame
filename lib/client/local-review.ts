@@ -11,7 +11,7 @@ import {
   getVideoMimeFromExtension,
 } from '@/lib/video-upload-validation';
 
-function localVideoType(file: File) {
+export function localVideoType(file: File) {
   const extension = getVideoExtensionFromFileName(file.name);
   return extension && getVideoMimeFromExtension(extension);
 }
@@ -36,7 +36,7 @@ export function localVideoUrl(file: File): string | undefined {
 // File handles stay in this tab. Never persist the contents or a blob URL.
 const recent = new Map<
   string,
-  { file: File; time: number; until: number; timer: ReturnType<typeof setTimeout> }
+  { owner: string; file: File; time: number; until: number; timer: ReturnType<typeof setTimeout> }
 >();
 
 export function forgetLocalReview(versionId: string) {
@@ -45,16 +45,17 @@ export function forgetLocalReview(versionId: string) {
   releaseReview(versionId);
 }
 
-export function rememberLocalReview(versionId: string, file: File, time = 0) {
+export function rememberLocalReview(versionId: string, owner: string, file: File, time = 0) {
   forgetLocalReview(versionId);
-  cacheFile(versionId, file, time, Date.now() + 2 * 60 * 60 * 1000);
+  cacheFile(versionId, owner, file, time, Date.now() + 2 * 60 * 60 * 1000);
 }
 
-function cacheFile(versionId: string, file: File, time: number, until: number) {
-  if (!localVideoType(file)) return;
+function cacheFile(versionId: string, owner: string, file: File, time: number, until: number) {
+  if (!owner || !localVideoType(file)) return;
   const oldest = recent.keys().next().value;
   if (recent.size >= 8 && oldest) forgetLocalReview(oldest);
   recent.set(versionId, {
+    owner,
     file,
     time,
     until,
@@ -62,32 +63,58 @@ function cacheFile(versionId: string, file: File, time: number, until: number) {
   });
 }
 
-export function localReviewFile(versionId: string) {
-  return recent.get(versionId)?.file;
+export function localReviewFile(versionId: string, owner?: string | null) {
+  const entry = recent.get(versionId);
+  return owner && entry?.owner === owner ? entry.file : undefined;
 }
 
-export function takeUploadTime(versionId: string) {
+export function takeUploadTime(versionId: string, owner: string) {
   const entry = recent.get(versionId);
-  if (!entry) return 0;
+  if (!entry || entry.owner !== owner) return 0;
   const time = entry.time;
   entry.time = 0;
   return time;
 }
 
-export function clearLocalReviews() {
+function clearReviews() {
   for (const id of recent.keys()) forgetLocalReview(id);
   clearReviewTickets();
+  window.dispatchEvent(new Event('openframe:reviews-cleared'));
+}
+
+const resetKey = 'openframe:reset-local-reviews';
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (event.key === resetKey) clearReviews();
+  });
+}
+
+export function clearLocalReviews() {
+  clearReviews();
+  try {
+    localStorage.setItem(resetKey, crypto.randomUUID());
+  } catch {
+    /* Storage may be disabled. */
+  }
 }
 
 // Called only after the playback endpoint has authorized this version.
 export function reconnectLocalReview(version: string, owner: string, signal: AbortSignal) {
   const entry = recent.get(version);
+  if (entry && entry.owner !== owner) {
+    forgetLocalReview(version);
+    return;
+  }
   if (entry) {
     shareForReload(version, owner, entry.file, entry.until);
     return;
   }
   return restoreOnReload(version, owner, signal)?.then((result) => {
-    if (result && !signal.aborted && !recent.has(version))
-      cacheFile(version, result.file, 0, result.until);
+    if (!result) return;
+    if (signal.aborted || recent.has(version)) {
+      result.detach();
+      return;
+    }
+    cacheFile(version, owner, result.file, 0, result.until);
   });
 }

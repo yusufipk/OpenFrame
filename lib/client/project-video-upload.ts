@@ -103,7 +103,11 @@ async function saveUploadedVideo(
   );
   const payload = (await response.json().catch(() => null)) as {
     error?: string;
-    data?: { id?: string; versions?: { id?: string }[] };
+    data?: {
+      id?: string;
+      uploadedById?: string;
+      versions?: { id?: string; uploadedById?: string }[];
+    };
   } | null;
   if (!response.ok) {
     throw apiRequestError(
@@ -111,9 +115,11 @@ async function saveUploadedVideo(
       targetVideoId ? 'Failed to create version' : 'Failed to create video'
     );
   }
-  const versionId = targetVideoId ? payload?.data?.id : payload?.data?.versions?.[0]?.id;
+  const savedVersion = targetVideoId ? payload?.data : payload?.data?.versions?.[0];
+  const versionId = savedVersion?.id;
   const reviewed = readReview(localFile);
-  if (versionId && bunny) rememberLocalReview(versionId, localFile, reviewed?.time);
+  if (versionId && bunny && savedVersion.uploadedById)
+    rememberLocalReview(versionId, savedVersion.uploadedById, localFile, reviewed?.time);
   finishReview(localFile, true, versionId, !bunny);
   return targetVideoId ?? payload?.data?.id;
 }
