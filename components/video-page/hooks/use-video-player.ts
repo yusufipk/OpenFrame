@@ -1796,7 +1796,15 @@ export function useVideoPlayer({
     !playbackLocked &&
     bunnyPlaybackState === 'processing'
   );
-  useEffect(() => () => localCheck.current?.abort(), [activeVersionId, canOpenLocal, reviewOwner]);
+  useEffect(() => {
+    if (!canOpenLocal) return;
+    const cancel = () => localCheck.current?.abort();
+    window.addEventListener('openframe:reviews-cleared', cancel);
+    return () => {
+      window.removeEventListener('openframe:reviews-cleared', cancel);
+      cancel();
+    };
+  }, [activeVersionId, canOpenLocal, reviewOwner]);
   const openLocalFile = useCallback(
     async (file: File) => {
       if (!canOpenLocal || !activeVersionId || !reviewOwner) return;

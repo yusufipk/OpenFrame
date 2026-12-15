@@ -15,7 +15,7 @@ import { clearReviewTickets, restoreOnReload, shareForReload } from '@/lib/clien
 
 describe('reload bridge', () => {
   afterEach(() => {
-    clearReviewTickets();
+    clearLocalReviews();
     vi.useRealTimers();
     vi.unstubAllGlobals();
   });
@@ -32,6 +32,7 @@ describe('reload bridge', () => {
     }
     expect(takeUploadDraft('v', 'owner')).toBe('unsent');
     expect(takeR2Time('v', 'owner')).toBe(14);
+    expect(takeR2Time('v', 'owner')).toBeUndefined();
     expect(takeUploadDraft('v', 'owner')).toBeUndefined();
     save();
     clearLocalReviews();
@@ -48,6 +49,8 @@ describe('reload bridge', () => {
     expect(localReviewFile('v', 'u2')).toBeUndefined();
     expect(localReviewFile('v', 'u1')).toBeUndefined();
     rememberLocalReview('v', 'u1', file);
+    window.dispatchEvent(new StorageEvent('storage', { key: 'another-setting' }));
+    expect(localReviewFile('v', 'u1')).toBe(file);
     window.dispatchEvent(new StorageEvent('storage', { key: 'openframe:reset-local-reviews' }));
     expect(localReviewFile('v', 'u1')).toBeUndefined();
     clearLocalReviews();
@@ -77,6 +80,71 @@ describe('reload bridge', () => {
     clearReviewTickets();
     expect(sessionStorage.getItem('openframe:review-reload')).toBeNull();
   });
+  it('invalidates files after sleep before a delayed timer can run', () => {
+    vi.useFakeTimers();
+    const worker = vi.fn();
+    vi.stubGlobal('SharedWorker', worker);
+    rememberLocalReview('v', 'owner', new File(['movie'], 'clip.mp4'));
+    vi.setSystemTime(Date.now() + 7200001);
+    expect(localReviewFile('v', 'owner')).toBeUndefined();
+    reconnectLocalReview('v', 'owner', new AbortController().signal);
+    expect(worker).not.toHaveBeenCalled();
+  });
+  it('broadcasts resets even when secure-context randomUUID is unavailable', () => {
+    const key = 'openframe:reset-local-reviews';
+    localStorage.removeItem(key);
+    vi.stubGlobal('crypto', { getRandomValues: crypto.getRandomValues.bind(crypto) });
+    clearLocalReviews();
+    const first = localStorage.getItem(key);
+    expect(first).toBeTruthy();
+    clearLocalReviews();
+    expect(localStorage.getItem(key)).not.toBe(first);
+  });
+  it.each([true, false])(
+    'closes the reconnected port after clear acknowledgement or timeout (reply %s)',
+    async (reply) => {
+      vi.useFakeTimers();
+      vi.stubGlobal('performance', { getEntriesByType: () => [{ type: 'reload' }] });
+      const file = new File(['movie'], 'clip.mp4');
+      const port = {
+        postMessage: vi.fn(),
+        close: vi.fn(),
+        onmessage: null as null | ((message: MessageEvent) => void),
+      };
+      const ports: (typeof port)[] = [];
+      vi.stubGlobal(
+        'SharedWorker',
+        class {
+          port = { ...port };
+          constructor() {
+            ports.push(this.port);
+          }
+        }
+      );
+      const until = Date.now() + 5000;
+      shareForReload('v', 'u', file, until);
+      expect(port.postMessage).toHaveBeenCalledWith(
+        expect.objectContaining({ action: 'store', version: 'v', owner: 'u', file })
+      );
+      const restoring = restoreOnReload('v', 'u', new AbortController().signal);
+      expect(port.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: 'read', version: 'v', owner: 'u' })
+      );
+      ports[1].onmessage?.(new MessageEvent('message', { data: file }));
+      expect((await restoring)?.file).toBe(file);
+      port.close.mockClear();
+      clearReviewTickets();
+      expect(port.postMessage).toHaveBeenLastCalledWith(
+        expect.objectContaining({ action: 'clear', version: 'v', owner: 'u' })
+      );
+      expect(port.close).not.toHaveBeenCalled();
+      if (reply) ports[1].onmessage?.(new MessageEvent('message', { data: null }));
+      else vi.advanceTimersByTime(1000);
+      expect(port.close).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(1000);
+      expect(port.close).toHaveBeenCalledOnce();
+    }
+  );
   it('falls back to streaming if the worker never replies', async () => {
     vi.useFakeTimers();
     const closed = vi.fn();

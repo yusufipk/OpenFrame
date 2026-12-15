@@ -299,6 +299,57 @@ describe('local Bunny upload handoff', () => {
     }
   );
 
+  it('cancels a local file check when another tab changes accounts', async () => {
+    let checking: AbortSignal | null | undefined;
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (_url: string, init?: RequestInit) => {
+        if (init?.method === 'HEAD') checking = init.signal;
+        return new Response(null, { status: 404 });
+      })
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    const { video, result } = renderPlayer(
+      {
+        autoOriginalAllowed: true,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+        bunnySource: {
+          getLatestBaseUrl: () => 'https://example.org/v/',
+          refresh: vi.fn(),
+          getPreviewUrl: () => undefined,
+          mayHaveCopy: () => false,
+        },
+      },
+      false
+    );
+    video.readyState = 0;
+    act(() => video.fire('error'));
+    const pending = result.current.openLocalFile?.(new File(['sample'], 'movie.mov'));
+    expect(checking?.aborted).toBe(false);
+    window.dispatchEvent(new Event('openframe:reviews-cleared'));
+    expect(checking?.aborted).toBe(true);
+    await pending;
+  });
+
+  it('drops the cached original if the account loses download access', () => {
+    rememberLocalReview('ver1', 'user1', new File(['sample'], 'movie.mov'));
+    expect(localReviewFile('ver1', 'user1')).toBeDefined();
+    renderPlayer(
+      {
+        autoOriginalAllowed: false,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      },
+      false
+    );
+    expect(localReviewFile('ver1', 'user1')).toBeUndefined();
+  });
+
   it('keeps the playhead across a late copy and restores just the working original after the copy fails', async () => {
     vi.stubGlobal(
       'fetch',

@@ -142,7 +142,8 @@ export async function matchesOriginal(
   } catch (error) {
     if (error instanceof Error && error.name === 'ExpiredGrant' && !signal.aborted && refresh) {
       const base = await refresh();
-      if (base && !signal.aborted) return checkSamples(file, base + 'original', signal);
+      if (base && base + 'original' !== url && !signal.aborted)
+        return checkSamples(file, base + 'original', signal);
     }
     throw error;
   }

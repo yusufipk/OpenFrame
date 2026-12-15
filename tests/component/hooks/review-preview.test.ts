@@ -65,6 +65,29 @@ describe('review preview', () => {
     return video;
   }
 
+  it('does not open a different account’s local file', () => {
+    rememberLocalReview('v1', 'user2', file);
+    expect(open('v1').src).toBe('');
+    expect(onSource).not.toHaveBeenCalled();
+    expect(localReviewFile('v1', 'user2')).toBe(file);
+  });
+  it('drops the current blob and stops probing on a session reset', async () => {
+    rememberLocalReview('v1', 'user1', file);
+    const video = open('v1');
+    const src = video.src;
+    expect(src).toMatch(/^blob:/);
+    await vi.advanceTimersByTimeAsync(0);
+    const count = vi.mocked(fetch).mock.calls.length;
+    window.dispatchEvent(new Event('openframe:reviews-cleared'));
+    expect(video.hasAttribute('src')).toBe(false);
+    expect(onSource).toHaveBeenLastCalledWith(null);
+    expect(revoke).toHaveBeenCalledWith(src);
+    ready = true;
+    await vi.advanceTimersByTimeAsync(10000);
+    expect(fetch).toHaveBeenCalledTimes(count);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
   it('discovers an authorized copy completed after the viewer arrived', async () => {
     const video = document.createElement('video');
     video.load = vi.fn();

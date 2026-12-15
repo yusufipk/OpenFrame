@@ -64,13 +64,23 @@ function cacheFile(versionId: string, owner: string, file: File, time: number, u
   });
 }
 
-export function localReviewFile(versionId: string, owner?: string | null) {
+// Background tabs may wake up before their expiry timers run.
+function currentReview(versionId: string) {
   const entry = recent.get(versionId);
+  if (entry && entry.until <= Date.now()) {
+    forgetLocalReview(versionId);
+    return;
+  }
+  return entry;
+}
+
+export function localReviewFile(versionId: string, owner?: string | null) {
+  const entry = currentReview(versionId);
   return owner && entry?.owner === owner ? entry.file : undefined;
 }
 
 export function takeUploadTime(versionId: string, owner: string) {
-  const entry = recent.get(versionId);
+  const entry = currentReview(versionId);
   if (!entry || entry.owner !== owner) return 0;
   const time = entry.time;
   entry.time = 0;
@@ -94,7 +104,7 @@ if (typeof window !== 'undefined') {
 export function clearLocalReviews() {
   clearReviews();
   try {
-    localStorage.setItem(resetKey, crypto.randomUUID());
+    localStorage.setItem(resetKey, crypto.getRandomValues(new Uint32Array(4)).join('-'));
   } catch {
     /* Storage may be disabled. */
   }
@@ -102,7 +112,7 @@ export function clearLocalReviews() {
 
 // Called only after the playback endpoint has authorized this version.
 export function reconnectLocalReview(version: string, owner: string, signal: AbortSignal) {
-  const entry = recent.get(version);
+  const entry = currentReview(version);
   if (entry && entry.owner !== owner) {
     forgetLocalReview(version);
     return;
