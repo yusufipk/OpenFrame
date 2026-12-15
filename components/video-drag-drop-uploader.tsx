@@ -273,6 +273,56 @@ export function VideoDragDropUploader({
     toast.info('Upload cancelled');
   }, [isUploading, resetUploadState]);
 
+  // Same-document history traversal does not fire beforeunload. Guard it
+  // before the router tears down the queue, with popstate for older browsers.
+  useEffect(() => {
+    if (!isUploading) return;
+    const navigation = (window as Window & { navigation?: EventTarget }).navigation;
+    let url = new URL(window.location.href);
+    let state = window.history.state;
+    const leavesQueue = (next: URL) =>
+      next.pathname !== url.pathname ||
+      next.searchParams.get('folderId') !== url.searchParams.get('folderId') ||
+      (next.searchParams.get('view') === 'all') !== (url.searchParams.get('view') === 'all');
+    const confirmExit = () => {
+      if (
+        !window.confirm('Leaving this page will cancel the upload. Are you sure you want to leave?')
+      )
+        return false;
+      void cancelPendingUpload();
+      return true;
+    };
+    const onNavigate = (event: Event) => {
+      const { navigationType, destination } = event as Event & {
+        navigationType: string;
+        destination: { sameDocument: boolean; url: string };
+      };
+      if (navigationType !== 'traverse' || !event.cancelable || !destination.sameDocument) return;
+      if (leavesQueue(new URL(destination.url)) && !confirmExit()) {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+      }
+    };
+    const onHistoryChange = (event: PopStateEvent) => {
+      if (cancelRequestedRef.current) return;
+      const next = new URL(window.location.href);
+      if (!leavesQueue(next)) {
+        url = next;
+        state = event.state;
+        return;
+      }
+      if (confirmExit()) return;
+      event.stopImmediatePropagation();
+      window.history.pushState(state, '', url.href);
+    };
+    navigation?.addEventListener('navigate', onNavigate, true);
+    window.addEventListener('popstate', onHistoryChange, true);
+    return () => {
+      navigation?.removeEventListener('navigate', onNavigate, true);
+      window.removeEventListener('popstate', onHistoryChange, true);
+    };
+  }, [isUploading, cancelPendingUpload]);
+
   const uploadQueueToProject = useCallback(
     async (
       files: File[],

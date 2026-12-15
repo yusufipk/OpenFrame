@@ -51,6 +51,7 @@ const MIGRATIONS_DIR = path.join(REPO_ROOT, 'prisma', 'migrations');
  * else is a plain table/column/enum addition that db push derives on its own.
  */
 const REVIEWED_MIGRATIONS = [
+  '20261215200000_password_session_version',
   '20261215195500_share_thumbnails',
   '20261215143000_review_copy_requested',
   '20261215130000_review_copy_preference',

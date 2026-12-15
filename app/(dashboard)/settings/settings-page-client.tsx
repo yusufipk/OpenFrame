@@ -33,6 +33,7 @@ import {
 import { cn } from '@/lib/utils';
 import { CancelSubscriptionDialog } from '@/components/settings/cancel-subscription-dialog';
 import { ApiTokensCard } from '@/components/settings/api-tokens-card';
+import { ChangePasswordDialog } from '@/components/settings/change-password-dialog';
 import type { CancellationReason } from '@/lib/cancellation-reasons';
 import {
   ExtraStorageRow,
@@ -179,7 +180,13 @@ function ToggleButton({
   );
 }
 
-export default function SettingsPage({ billingOnly = false }: { billingOnly?: boolean }) {
+export default function SettingsPage({
+  billingOnly = false,
+  hasPassword,
+}: {
+  billingOnly?: boolean;
+  hasPassword?: boolean;
+}) {
   const [settings, setSettings] = useState<NotificationSettings>({
     telegramChatId: null,
     telegramEnabled: false,
@@ -503,13 +510,20 @@ export default function SettingsPage({ billingOnly = false }: { billingOnly?: bo
 
   return (
     <div className="max-w-2xl mx-auto py-8 px-4">
-      <div className="mb-8">
-        <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
-        <p className="text-muted-foreground mt-1">
-          {billingOnly
-            ? 'Manage your billing access'
-            : 'Manage your project and notification preferences'}
-        </p>
+      <div className="mb-8 flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
+          <p className="text-muted-foreground mt-1">
+            {billingOnly ? 'Manage your billing access' : 'Account and notifications'}
+          </p>
+        </div>
+        {hasPassword ? (
+          <ChangePasswordDialog />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            Manage your password with your sign-in provider.
+          </p>
+        )}
       </div>
 
       {/* Status message */}

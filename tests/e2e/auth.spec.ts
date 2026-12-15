@@ -2,12 +2,66 @@
 // else signs in over HTTP through the fixture in fixtures.ts.
 //
 // `anonTest` gives database seeding with an anonymous browser.
-import { anonTest as test, expect, E2E_PASSWORD } from './fixtures';
+import { anonTest as test, expect, E2E_PASSWORD, signInPage } from './fixtures';
+import { db } from '@/lib/db';
 
 // Registration is rate limited to five requests per hour per IP, and the window
 // lives in Postgres. tests/e2e/global-setup.ts empties that table before each
 // run, so this file may spend a few of them; keep it to the two below.
 const INVITE_CODE = 'test-invite';
+
+test('accounts without a local password use their sign-in provider', async ({ page, seed }) => {
+  const user = await seed.user();
+  await signInPage(page, user.email!);
+  // Keep a real browser session without having to contact an external provider.
+  await db.user.update({ where: { id: user.id }, data: { password: null } });
+  await page.goto('/settings');
+  await expect(page.getByText('Manage your password with your sign-in provider.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Change password' })).toHaveCount(0);
+});
+
+test('changing a password signs out existing sessions and replaces the login password', async ({
+  page,
+  browser,
+  seed,
+}) => {
+  const user = await seed.user();
+  const email = user.email!;
+  const replacement = 'new password for this account';
+  await signInPage(page, email);
+  const other = await browser.newContext({ storageState: undefined });
+  try {
+    const otherPage = await other.newPage();
+    await signInPage(otherPage, email);
+    await otherPage.goto('/dashboard');
+    await expect(otherPage).toHaveURL(/\/dashboard$/);
+
+    await page.goto('/settings');
+    await page.getByRole('button', { name: 'Change password' }).click();
+    await page.getByLabel('Current password').fill(E2E_PASSWORD);
+    await page.getByLabel('New password', { exact: true }).fill(replacement);
+    await page.getByLabel('Confirm new password').fill('different password');
+    await page.getByRole('button', { name: 'Save password' }).click();
+    await expect(
+      page.getByRole('alert').filter({ hasText: 'Passwords do not match' })
+    ).toBeVisible();
+    await page.getByLabel('Confirm new password').fill(replacement);
+    await page.getByRole('button', { name: 'Save password' }).click();
+    await expect(page.getByText('Password changed. Sign in again.')).toBeVisible();
+    await otherPage.goto('/dashboard');
+    await expect(otherPage).toHaveURL(/\/login$/);
+
+    await page.getByLabel('Email').fill(email);
+    await page.getByLabel('Password').fill(E2E_PASSWORD);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page.getByText('Invalid email or password')).toBeVisible();
+    await page.getByLabel('Password').fill(replacement);
+    await page.getByRole('button', { name: 'Sign in' }).click();
+    await expect(page).toHaveURL(/\/dashboard$/);
+  } finally {
+    await other.close();
+  }
+});
 
 test('an anonymous visitor to a protected route lands on the login page', async ({ page }) => {
   await page.goto('/dashboard');
