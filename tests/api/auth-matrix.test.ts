@@ -95,6 +95,7 @@ import * as settingsNotificationsRoute from '@/app/api/settings/notifications/ro
 import * as settingsApiTokensRoute from '@/app/api/settings/api-tokens/route';
 import * as settingsApiTokenRoute from '@/app/api/settings/api-tokens/[tokenId]/route';
 import * as settingsPreferencesRoute from '@/app/api/settings/preferences/route';
+import * as settingsPasswordRoute from '@/app/api/settings/password/route';
 import * as settingsStorageRoute from '@/app/api/settings/storage/route';
 import * as uploadAudioFileRoute from '@/app/api/upload/audio/[filename]/route';
 import * as uploadAudioRoute from '@/app/api/upload/audio/route';
@@ -173,7 +174,7 @@ vi.mock('@/lib/r2', async (importOriginal) => {
 // The count guard
 // ---------------------------------------------------------------------------
 // Bump this only together with a new entry in ROUTE_CASES or in PUBLIC_ROUTES.
-const EXPECTED_ROUTE_MODULE_COUNT = 92;
+const EXPECTED_ROUTE_MODULE_COUNT = 93;
 
 /**
  * Routes that are public by design, and why. Everything else must reject an
@@ -750,6 +751,13 @@ const ROUTE_CASES: readonly RouteCase[] = [
     url: (f) => `/api/settings/api-tokens/${f.apiTokenId}`,
     params: (f) => ({ tokenId: f.apiTokenId }),
     headers: { origin: 'http://localhost:3000' },
+  },
+  {
+    file: 'settings/password/route.ts',
+    module: settingsPasswordRoute,
+    url: () => '/api/settings/password',
+    headers: { origin: 'http://localhost:3000' },
+    body: { currentPassword: 'current-password', newPassword: 'replacement-password' },
   },
   {
     file: 'settings/preferences/route.ts',

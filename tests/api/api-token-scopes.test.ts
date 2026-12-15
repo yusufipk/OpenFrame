@@ -99,6 +99,7 @@ const NEVER_FOR_TOKENS = [
   'settings/api-tokens',
   'settings/api-tokens/[tokenId]',
   'settings/notifications',
+  'settings/password',
   'settings/preferences',
   'settings/storage',
   'admin/feedback/[feedbackId]',

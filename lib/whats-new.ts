@@ -17,6 +17,12 @@ export interface WhatsNewEntry {
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
     date: '2026-12-15',
+    title: 'Change your password',
+    description:
+      'If you sign in with a password, you can now change it in Settings. You’ll need to sign in again on all devices.',
+  },
+  {
+    date: '2026-12-15',
     title: 'Review while you upload',
     description:
       'Follow upload progress while you review a video and leave timed comments. You can also make a 720p preview for sharing.',
