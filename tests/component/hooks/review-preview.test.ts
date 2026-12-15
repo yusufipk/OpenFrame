@@ -30,6 +30,8 @@ describe('review preview', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (url: string) => {
+        if (url === 'https://example.org/360p/video.m3u8')
+          return new Response('#EXTM3U\n#EXTINF:2,\nvideo0.ts');
         if (url === manifest)
           return ready
             ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
@@ -46,12 +48,13 @@ describe('review preview', () => {
     vi.clearAllMocks();
   });
 
-  function open(versionId: string) {
+  function open(versionId: string, originalUrl?: string) {
     const video = document.createElement('video');
     video.load = vi.fn();
     stop = startReviewPreview({
       video,
       versionId,
+      originalUrl,
       playlist: () => manifest,
       refresh: vi.fn(),
       onSource,
@@ -95,12 +98,8 @@ describe('review preview', () => {
   });
 
   it('backs off when the manifest exists but a rendition failed to load', async () => {
-    vi.mocked(fetch).mockImplementation(async (url) =>
-      url === manifest
-        ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
-        : Response.json({ data: { listening: false, ready: false } })
-    );
     open('v2');
+    ready = true;
     await vi.advanceTimersByTimeAsync(1000);
     expect(onReady).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(3000);
@@ -109,7 +108,8 @@ describe('review preview', () => {
 
   it('keeps the local source until the first playable rendition and releases the URL', async () => {
     rememberLocalReview('v1', file);
-    const video = open('v1');
+    const video = open('v1', 'https://example.org/original');
+    expect(onSource).toHaveBeenCalledWith('local');
     await vi.advanceTimersByTimeAsync(0);
     expect(video.src).toBe(`blob:${window.location.origin}/local`);
     expect(onReady).not.toHaveBeenCalled();
@@ -119,6 +119,65 @@ describe('review preview', () => {
     expect(localReviewFile('v1')).toBe(file);
     stop?.();
     expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
+  });
+
+  it('keeps the original while every rendition is empty and never revokes its HTTPS URL', async () => {
+    let available = false;
+    const original = 'https://example.org/original';
+    vi.mocked(fetch).mockImplementation(async (input) => {
+      if (String(input).includes('wait=ready'))
+        return Response.json({ data: { listening: false } });
+      if (input === manifest)
+        return new Response(
+          '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=880000\n720p/video.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000\n360p/video.m3u8'
+        );
+      return new Response(
+        available && String(input).includes('360p/') ? '#EXTM3U\n#EXTINF:2,\nvideo0.ts' : '#EXTM3U'
+      );
+    });
+    const video = open('v2', original);
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(onSource).toHaveBeenCalledWith('original');
+    expect(onReady).not.toHaveBeenCalled();
+    expect(video.src).toBe(original);
+    available = true;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(onReady).toHaveBeenCalledOnce();
+    stop?.();
+    expect(revoke).not.toHaveBeenCalled();
+  });
+
+  it('never probes another video or another origin from a master', async () => {
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      String(input).includes('wait=ready')
+        ? Response.json({ data: { listening: false } })
+        : new Response(
+            '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n../other/video.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=300000\nhttps://other.test/video.m3u8'
+          )
+    );
+    const video = document.createElement('video');
+    stop = startReviewPreview({
+      video,
+      versionId: 'v2',
+      playlist: () => 'https://example.org/cut/playlist.m3u8',
+      refresh: vi.fn(),
+      onSource,
+      onReady,
+    });
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(vi.mocked(fetch).mock.calls.map(([url]) => url)).toEqual([
+      '/api/versions/v2/playback?wait=ready',
+      'https://example.org/cut/playlist.m3u8',
+    ]);
+    expect(onReady).not.toHaveBeenCalled();
+  });
+
+  it('clears an audio-only remote preview without revoking the remote address', () => {
+    const video = open('v2', 'https://example.org/original');
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(onSource).toHaveBeenLastCalledWith(null);
+    expect(video.getAttribute('src')).toBeNull();
+    expect(revoke).not.toHaveBeenCalled();
   });
 
   it('waits for Bunny when a local cut has no decodable picture', async () => {

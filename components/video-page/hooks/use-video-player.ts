@@ -11,7 +11,10 @@ import {
   type RefObject,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
-import { isPendingBunnyStream } from '@/components/video-page/hooks/bunny-stream-status';
+import {
+  attachBunnyHls,
+  isPendingBunnyStream,
+} from '@/components/video-page/hooks/bunny-stream-status';
 import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
@@ -585,7 +588,21 @@ export function useVideoPlayer({
           return true;
         };
         let previewFailed = false;
-        const waitForStream = () => {
+        const stopPreviewPlayback = () => {
+          if (
+            videoEl.readyState >= HTMLMediaElement.HAVE_METADATA &&
+            videoEl.videoWidth &&
+            videoEl.videoHeight
+          ) {
+            bunnySourceSwitchResumeRef.current = {
+              time: videoEl.currentTime || 0,
+              wasPlaying: !videoEl.paused,
+            };
+          }
+          setIsPlaying(false);
+          stopBunnyFrameTracking();
+        };
+        const waitForStream = (keepOriginal = false) => {
           if (destroyed || sourceMode === 'preview' || !activeVersionId) return;
           sourceMode = 'preview';
           usingHlsJs = false;
@@ -597,8 +614,12 @@ export function useVideoPlayer({
           } catch {
             // A broken media attachment must not prevent a new preview.
           }
-          videoEl.removeAttribute('src');
-          videoEl.load();
+          if (!keepOriginal) {
+            setIsPlaying(false);
+            stopBunnyFrameTracking();
+            videoEl.removeAttribute('src');
+            videoEl.load();
+          }
           setActiveBunnySource('hls');
           setQualityOptions([]);
           setSelectedQualityLevel(-1);
@@ -609,6 +630,7 @@ export function useVideoPlayer({
             video: videoEl,
             versionId: activeVersionId,
             retrying: retryAttempt > 0,
+            keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
             originalUrl:
@@ -620,18 +642,14 @@ export function useVideoPlayer({
               setAutoPlaysOriginal(source === 'original');
               if (!source) {
                 // A remote copy of an undecodable upload contains the same bytes.
+                stopPreviewPlayback();
                 previewFailed = true;
                 setIsReady(false);
               }
             },
             onReady: () => {
               if (destroyed) return;
-              if (videoEl.readyState >= HTMLMediaElement.HAVE_METADATA) {
-                bunnySourceSwitchResumeRef.current = {
-                  time: videoEl.currentTime || 0,
-                  wasPlaying: !videoEl.paused,
-                };
-              }
+              stopPreviewPlayback();
               stopPreview?.();
               stopPreview = undefined;
               setIsLocalPreview(false);
@@ -711,10 +729,13 @@ export function useVideoPlayer({
               isAutoOriginal &&
               Number.isFinite(videoEl.duration) &&
               videoEl.duration > SHORT_CLIP_ORIGINAL_MAX_SECONDS;
-            if (cannotShowPicture || tooLongForAuto) {
-              leaveOriginalForHls(cannotShowPicture ? 'decode' : 'switch');
+            if (cannotShowPicture) {
+              leaveOriginalForHls('decode');
               return;
             }
+            // Metadata may reveal a long clip. Keep the working source attached
+            // until a rendition can replace it without a second original load.
+            if (tooLongForAuto) waitForStream(true);
           }
           if (sourceMode === 'original') {
             setSelectedQualityLevel(isAutoOriginal ? -1 : -2);
@@ -896,15 +917,9 @@ export function useVideoPlayer({
             const hls = new Hls({ autoStartLoad: false });
             hlsInstance = hls;
             hlsRef.current = hls;
-            hls.attachMedia(videoEl);
-
-            hls.once(Hls.Events.MEDIA_ATTACHED, () => {
-              if (!destroyed && hlsInstance === hls) {
-                hls.loadSource(
-                  retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl()
-                );
-              }
-            });
+            attachBunnyHls(hls, videoEl, () =>
+              retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl()
+            );
 
             hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
               if (destroyed || hlsInstance !== hls) return;

@@ -1,11 +1,39 @@
 import { forgetLocalReview, localReviewFile, localVideoUrl } from '@/lib/client/local-review';
 import { versionPlaybackEndpoint } from './use-bunny-playback-source';
-import { parseMasterPlaylistLevels } from './quality-preference';
+
+// A master can list renditions before any segments exist. Only probe playlists
+// under the granted video directory, stopping at the first usable rendition.
+async function hasSegments(master: string, signal: AbortSignal, refresh: () => void) {
+  const read = async (url: string) => {
+    const response = await fetch(url, { cache: 'no-store', redirect: 'error', signal });
+    if (response.status === 403 && !signal.aborted) refresh();
+    return response.ok && !signal.aborted ? response.text() : '';
+  };
+  const text = await read(master);
+  const directory = new URL('.', master);
+  const variants = text.matchAll(/^#EXT-X-STREAM-INF:[^\r\n]*\r?\n([^#\r\n]+)/gm);
+  let attempts = 0;
+  for (const [, uri] of variants) {
+    if (signal.aborted || attempts >= 8) break;
+    let variant: URL;
+    try {
+      variant = new URL(uri.trim(), directory);
+    } catch {
+      continue;
+    }
+    if (!variant.href.startsWith(directory.href) || !variant.pathname.endsWith('.m3u8')) continue;
+    attempts++;
+    const body = await read(variant.href).catch(() => '');
+    if (/^#EXTINF:.*\r?\n[^#\r\n]/m.test(body)) return true;
+  }
+  return false;
+}
 
 export function startReviewPreview({
   video,
   versionId,
   retrying = false,
+  keepOriginal = false,
   playlist,
   refresh,
   originalUrl,
@@ -15,6 +43,7 @@ export function startReviewPreview({
   video: HTMLVideoElement;
   versionId: string;
   retrying?: boolean;
+  keepOriginal?: boolean;
   playlist: () => string;
   refresh: () => void;
   originalUrl?: string;
@@ -40,10 +69,10 @@ export function startReviewPreview({
   function failed() {
     if (!url) return;
     if (blob) forgetLocalReview(versionId);
+    onSource(null);
     release();
     video.removeAttribute('src');
     video.load();
-    onSource(null);
   }
 
   function checkPicture() {
@@ -60,15 +89,11 @@ export function startReviewPreview({
       return;
     }
     checking = true;
-    const available = await fetch(playlist(), {
-      cache: 'no-store',
-      signal: AbortSignal.any([signal, AbortSignal.timeout(6000)]),
-    })
-      .then(async (response) => {
-        if (response.status === 403 && !signal.aborted) refresh();
-        return response.ok && parseMasterPlaylistLevels(await response.text()).length > 0;
-      })
-      .catch(() => false);
+    const available = await hasSegments(
+      playlist(),
+      AbortSignal.any([signal, AbortSignal.timeout(6000)]),
+      refresh
+    ).catch(() => false);
     checking = false;
     if (signal.aborted) return;
     if (available) {
@@ -97,10 +122,12 @@ export function startReviewPreview({
   video.addEventListener('error', failed);
   if (url) {
     onSource(blob ? 'local' : 'original');
-    video.src = url;
-    video.load();
+    if (!keepOriginal || blob) {
+      video.src = url;
+      video.load();
+    }
   }
-  if (file && !retrying) void probe();
+  if (keepOriginal || (file && !retrying)) void probe();
   else {
     // A readable master can still point at a missing rendition. Throttle
     // reattachment even when the next playlist request would succeed.

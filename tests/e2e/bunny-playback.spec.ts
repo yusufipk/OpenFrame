@@ -106,6 +106,14 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
       if (original === 'huge' && range) {
         const start = Number(range[1]);
         const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+        if (start > end) {
+          await route.fulfill({
+            status: 416,
+            headers: { ...headers, 'content-range': 'bytes */' + body.length },
+            body: '',
+          });
+          return;
+        }
         await route.fulfill({
           status: 206,
           headers: {
@@ -191,13 +199,6 @@ test('compare retries both missing playlists without loading either original', a
   const firstRequests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
   const secondRequests = await serveBunnyCdn(page, second, 'huge');
   const initial: string[] = [];
-  await page.addInitScript(() => {
-    // Exercise the MSE player even on Chromium builds that support native HLS.
-    const original = HTMLMediaElement.prototype.canPlayType;
-    HTMLMediaElement.prototype.canPlayType = function (type) {
-      return type.includes('mpegurl') ? '' : original.call(this, type);
-    };
-  });
   await page.route('**/playlist.m3u8*', async (route) => {
     const url = new URL(route.request().url());
     if (url.searchParams.has('retry')) return route.fallback();
@@ -218,6 +219,32 @@ test('compare retries both missing playlists without loading either original', a
     [seeded.providerVideoId, second].map((id) => '/' + id + '/playlist.m3u8').sort()
   );
 });
+
+for (const status of [200, 404]) {
+  test(
+    'Auto plays a ready lower rendition when the top playlist returns ' + status,
+    async ({ page, seed, seededUser }) => {
+      const seeded = await seed.bunnyVersion(seededUser, { duration: 120 });
+      const requests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+      let misses = 0;
+      await page.route('**/1080p/video.m3u8*', async (route) => {
+        misses++;
+        await route.fulfill({
+          status,
+          headers: { 'access-control-allow-origin': '*' },
+          body: status === 200 ? '#EXTM3U\\n#EXT-X-TARGETDURATION:2\\n#EXT-X-ENDLIST' : ' ',
+        });
+      });
+      await openVideo(page, seeded.project.id, seeded.videoId);
+      await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).not.toBeNull();
+      expect(misses).toBeGreaterThan(0);
+      expect(requests).not.toContain('original');
+      await expect
+        .poll(() => page.locator('video').evaluate((el) => (el as HTMLVideoElement).videoWidth))
+        .toBeGreaterThan(0);
+    }
+  );
+}
 
 test('a missing playlist opens a huge original and switches at the same playhead', async ({
   page,
@@ -248,13 +275,14 @@ test('a missing playlist opens a huge original and switches at the same playhead
   await expect
     .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
     .toBeCloseTo(1.2, 1);
+  const beforeHandoff = requests.length;
   ready = true;
   await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
   await expect
     .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
     .toBeCloseTo(1.2, 1);
   await expect(qualityButton(page)).toHaveText('Quality Auto');
-  expect(requests.filter((r) => r === 'original')).toHaveLength(1);
+  expect(requests.slice(beforeHandoff)).not.toContain('original');
 });
 
 for (const source of ['original', 'hls'] as const) {

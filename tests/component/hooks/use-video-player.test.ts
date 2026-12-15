@@ -111,7 +111,7 @@ function makeTimeline(): HTMLDivElement {
   return timeline;
 }
 
-function renderPlayer(overrides: Partial<Params> = {}) {
+function renderPlayer(overrides: Partial<Params> = {}, fireMetadata = true) {
   const video = createVideoStub();
   const timeline = makeTimeline();
   const readout = document.createElement('div');
@@ -149,7 +149,7 @@ function renderPlayer(overrides: Partial<Params> = {}) {
   });
   // Without metadata the hook has no duration, so nothing would clamp.
   act(() => {
-    video.fire('loadedmetadata');
+    if (fireMetadata) video.fire('loadedmetadata');
   });
 
   return { ...rendered, params, video, timeline, readout };
@@ -229,7 +229,105 @@ beforeEach(() => {
   vi.spyOn(console, 'error').mockImplementation(() => {});
 });
 
+function bunnyPlaylist(url: string) {
+  return new Response(
+    url.includes('360p/')
+      ? '#EXTM3U\n#EXTINF:2,\nvideo0.ts'
+      : '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8'
+  );
+}
+
 describe('local Bunny upload handoff', () => {
+  function openBunny(duration: number | null = 1261) {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (url: string, init?: RequestInit) => {
+        if (init?.method === 'HEAD')
+          return new Response(null, { headers: { 'content-length': '30000000' } });
+        if (url.includes('wait=ready')) return Response.json({ data: { listening: false } });
+        return bunnyPlaylist(url);
+      })
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    return renderPlayer(
+      {
+        autoOriginalAllowed: true,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      },
+      false
+    );
+  }
+
+  it.each(['playing', 'paused', 'interrupted'])(
+    'restores the pending original on handoff (%s)',
+    async (mode) => {
+      const { video, result } = openBunny();
+      video.readyState = 0;
+      act(() => video.fire('error'));
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(result.current.autoPlaysOriginal).toBe(true);
+      video.currentTime = 45;
+      if (mode !== 'paused') startPlayback(video);
+      if (mode === 'interrupted') {
+        video.load.mockImplementation(() => {
+          video.paused = true;
+          video.currentTime = 0;
+          video.readyState = 0;
+        });
+        act(() => video.fire('error'));
+        expect(result.current.isPlaying).toBe(false);
+        expect(result.current.isReady).toBe(false);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(video.src).toContain('/playlist.m3u8');
+      expect(result.current.autoPlaysOriginal).toBe(false);
+      expect(result.current.isPlaying).toBe(false);
+      video.currentTime = 0;
+      video.paused = true;
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(video.currentTime).toBe(45);
+      expect(video.paused).toBe(mode === 'paused');
+    }
+  );
+
+  it('keeps an unknown long original attached until a rendition is available', async () => {
+    const { video, result } = openBunny(null);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/original');
+    video.load.mockClear();
+    act(() => video.fire('loadedmetadata'));
+    expect(video.load).not.toHaveBeenCalled();
+    expect(result.current.autoPlaysOriginal).toBe(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/playlist.m3u8');
+  });
+
+  it('never retries an audio-only original while the stream is pending', async () => {
+    const { video, result } = openBunny(10);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(video.src).toContain('/original');
+    video.videoWidth = 0;
+    act(() => video.fire('loadedmetadata'));
+    video.readyState = 0;
+    act(() => video.fire('error'));
+    expect(result.current.autoPlaysOriginal).toBe(false);
+    expect(video.src).not.toContain('/original');
+  });
+
   it('checks a remembered original before spending bandwidth on a large file', async () => {
     window.localStorage.setItem('openframe:playback-quality', '{"mode":"original"}');
     vi.stubGlobal(
@@ -256,7 +354,7 @@ describe('local Bunny upload handoff', () => {
         vi.fn(async (url: string) =>
           url.includes('wait=ready')
             ? Response.json({ data: { listening: false } })
-            : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+            : bunnyPlaylist(String(url))
         )
       );
       onTestFinished(() => {
@@ -311,18 +409,18 @@ describe('local Bunny upload handoff', () => {
         'fetch',
         vi.fn(async (url: string) => {
           if (url === '/api/versions/ver1/playback?wait=ready') return waiting;
-          return ready
-            ? new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
-            : new Response('', { status: 404 });
+          return ready ? bunnyPlaylist(String(url)) : new Response('', { status: 404 });
         })
       );
       const { video, result } = renderPlayer({
+        autoOriginalAllowed: true,
         activeVersion: { ...makeVersion(), providerId: 'bunny' },
         activeProviderId: 'bunny',
         embedUrl: 'https://example.org/v/playlist.m3u8',
       });
       expect(video.src).toBe(`blob:${window.location.origin}/local-cut`);
       expect(result.current.isLocalPreview).toBe(true);
+      expect(result.current.autoPlaysOriginal).toBe(false);
       expect(localReviewFile('ver1')).toBe(file);
       video.currentTime = 23.75;
       if (!paused) startPlayback(video);
@@ -342,7 +440,7 @@ describe('local Bunny upload handoff', () => {
       vi.mocked(fetch).mockImplementation(async (url) =>
         String(url).includes('wait=ready')
           ? Response.json({ data: { listening: false } })
-          : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+          : bunnyPlaylist(String(url))
       );
       act(() => video.fire('error'));
       expect(video.src).toBe('blob:' + window.location.origin + '/local-cut');

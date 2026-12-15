@@ -12,7 +12,10 @@ import {
   useState,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
-import { isPendingBunnyStream } from '@/components/video-page/hooks/bunny-stream-status';
+import {
+  attachBunnyHls,
+  isPendingBunnyStream,
+} from '@/components/video-page/hooks/bunny-stream-status';
 import { Loader2, Pause, Play } from 'lucide-react';
 import {
   enterPreviewFullscreen,
@@ -399,13 +402,7 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
         const hls = new Hls({ autoStartLoad: false });
         hlsInstance = hls;
         hlsRef.current = hls;
-        hls.attachMedia(videoEl);
-
-        hls.once(Hls.Events.MEDIA_ATTACHED, () => {
-          if (!destroyed) {
-            hls.loadSource(currentPlaylistUrl() ?? playlistUrl);
-          }
-        });
+        attachBunnyHls(hls, videoEl, () => currentPlaylistUrl() ?? playlistUrl);
 
         hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
           if (destroyed) return;

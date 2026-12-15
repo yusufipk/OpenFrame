@@ -3,7 +3,11 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useCursorIdle } from '@/components/video-page/hooks/use-cursor-idle';
 import Hls from 'hls.js';
-import { isPendingBunnyStream } from '@/components/video-page/hooks/bunny-stream-status';
+import { shouldUseHlsJs } from '@/components/video-page/hooks/quality-preference';
+import {
+  attachBunnyHls,
+  isPendingBunnyStream,
+} from '@/components/video-page/hooks/bunny-stream-status';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
 import {
@@ -1358,18 +1362,11 @@ function BunnyPanel({
     videoEl.addEventListener('pause', onPause);
     videoEl.addEventListener('ended', onEnded);
     videoEl.addEventListener('error', onError);
-    if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-      videoEl.src = hlsUrl();
-      videoEl.load();
-    } else if (Hls.isSupported()) {
+    if (shouldUseHlsJs(Hls.isSupported(), videoEl, navigator)) {
       const hls = new Hls();
       hlsRef.current = hls;
-      hls.attachMedia(videoEl);
-      hls.once(Hls.Events.MEDIA_ATTACHED, () => {
-        if (!destroyed) {
-          hls.loadSource(hlsUrl());
-        }
-      });
+      attachBunnyHls(hls, videoEl, hlsUrl);
+
       hls.on(Hls.Events.MANIFEST_PARSED, () => {
         if (destroyed) return;
         clearRetryTimer();
@@ -1407,6 +1404,9 @@ function BunnyPanel({
           console.error('Fatal HLS error in compare panel:', data);
         }
       });
+    } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
+      videoEl.src = hlsUrl();
+      videoEl.load();
     } else {
       console.error('HLS is not supported in this browser.');
     }
