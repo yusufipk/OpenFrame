@@ -1,3 +1,4 @@
+import { REVIEW_MIN_BYTES } from '@/lib/review-copy';
 import { announceUploadComments } from '@/lib/upload-comment-events';
 import { parseUploadComments } from '@/lib/upload-comments';
 import { apiTokenScopeRefusal, getSession, withApiToken } from '@/lib/api-tokens';
@@ -316,6 +317,10 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
                 : thumbnailUrl || null,
           duration: duration || null,
           sizeBytes: versionSizeBytes,
+          reviewCopyRequested:
+            normalizedProviderId === 'bunny' &&
+            versionSizeBytes > BigInt(REVIEW_MIN_BYTES) &&
+            body.reviewCopyRequested === true,
           isActive: setActive ?? false,
           videoParentId: videoId,
           // The caller, or the owner of the API token the request came in on.

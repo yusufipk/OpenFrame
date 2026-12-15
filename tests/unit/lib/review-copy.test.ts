@@ -47,6 +47,7 @@ describe('720p opt-in', () => {
     const job = offerReviewCopy(file, grant)!;
     readCopyOffer(file)?.action?.();
     expect(job.finish()).toBeUndefined();
+    expect(job.requested()).toBe(true);
     expect(terminate).not.toHaveBeenCalled();
     vi.mocked(fetch)
       .mockResolvedValueOnce(
@@ -76,6 +77,7 @@ describe('720p opt-in', () => {
     expect(readCopyOffer(file)?.status).toBe('working');
     readCopyOffer(file)?.action?.();
     expect(terminate).toHaveBeenCalledOnce();
+    expect(job?.requested()).toBe(false);
     workers[0].onmessage?.({ data: { blob: new Blob(['abc']) } });
     await job?.finish();
     expect(fetch).not.toHaveBeenCalled();

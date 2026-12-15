@@ -72,7 +72,9 @@ describe('version uploader', () => {
         userId: editor.id,
         videoId: id,
         targetVideoId,
+        declaredSizeBytes: BigInt(8000000000),
       }),
+      reviewCopyRequested: true,
       uploadComments: [
         { content: 'Trim ' + id, timestamp: 12.25, authorId: owner.id, voiceUrl: 'unexpected' },
       ],
@@ -92,6 +94,7 @@ describe('version uploader', () => {
     });
     expect(first.status).toBe(201);
     const { id: videoId, versions } = await readData(first);
+    expect(versions[0].reviewCopyRequested).toBe(true);
     expect(notifyProjectTeam).toHaveBeenCalledWith(
       { projectId, videoId },
       editor.id,
@@ -103,6 +106,10 @@ describe('version uploader', () => {
       { projectId, videoId }
     );
     expect(second.status).toBe(201);
+    expect(
+      (await db.videoVersion.findFirstOrThrow({ where: { videoId: 'clip-second' } }))
+        .reviewCopyRequested
+    ).toBe(true);
     expect(
       await db.comment.findMany({
         orderBy: { content: 'asc' },

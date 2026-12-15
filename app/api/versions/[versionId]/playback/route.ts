@@ -33,6 +33,7 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const version = await db.videoVersion.findUnique({
       where: { id: versionId },
       select: {
+        reviewCopyRequested: true,
         sizeBytes: true,
         createdAt: true,
         providerId: true,
@@ -76,8 +77,9 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const signed = signBunnyVideoDirectory(version.videoId);
     if (!signed) return apiErrors.notFound('Playback');
 
-    const previewUrl = await reviewCopyUrl(version);
+    const previewUrl = version.reviewCopyRequested ? await reviewCopyUrl(version) : undefined;
     const previewPending =
+      version.reviewCopyRequested &&
       !previewUrl &&
       version.sizeBytes > BigInt(REVIEW_MIN_BYTES) &&
       Date.now() - version.createdAt.getTime() < REVIEW_JOB_MS &&

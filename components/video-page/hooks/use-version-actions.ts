@@ -288,6 +288,7 @@ export function useVersionActions({
           thumbnailUrl: finalThumbnailUrl,
           duration: finalDuration,
           setActive: true,
+          reviewCopyRequested: preview?.requested(),
           uploadComments: mode === 'file' ? freezeReview(versionFile) : undefined,
         }),
       });

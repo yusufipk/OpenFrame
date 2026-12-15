@@ -136,6 +136,8 @@ export function offerReviewCopy(file: File, grant: Grant) {
   });
   return {
     cancel,
+    requested: () =>
+      state.status === 'done' || (state.status === 'working' && !controller.signal.aborted),
     finish() {
       // The original is ready to save. Let an opted-in job continue in this tab.
       if (state.status === 'working' && !controller.signal.aborted) {

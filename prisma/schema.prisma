@@ -532,6 +532,7 @@ model VideoVersion {
   thumbnailUrl    String?
   duration        Int?     // Duration in seconds
   sizeBytes       BigInt   @default(0) @map("size_bytes") // R2-hosted video file size
+  reviewCopyRequested Boolean @default(false) @map("review_copy_requested")
   thumbnailSizeBytes BigInt @default(0) @map("thumbnail_size_bytes")
   
   // Status

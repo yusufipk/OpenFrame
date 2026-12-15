@@ -289,6 +289,7 @@ export async function uploadProjectVideo(
     const shared = {
       videoUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${videoId}`,
       providerId: 'bunny',
+      reviewCopyRequested: preview?.requested(),
       // The server derives a Bunny version's thumbnail itself.
       thumbnailUrl: null,
       duration: null,

@@ -39,6 +39,7 @@ export function startReviewPreview({
   originalUrl,
   previewUrl,
   refreshCopy,
+  onBeforeSwitch,
   onSource,
   onReady,
 }: {
@@ -51,6 +52,7 @@ export function startReviewPreview({
   originalUrl?: string;
   previewUrl?: string;
   refreshCopy?: () => Promise<string | undefined>;
+  onBeforeSwitch?: () => void;
   onSource: (source: 'local' | 'original' | 'copy' | null) => void;
   onReady: () => void;
 }) {
@@ -61,6 +63,8 @@ export function startReviewPreview({
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
   let refreshing = false;
+  let copyFailed = false;
+  let originalFailed = Boolean(file);
   let nextRefresh = Date.now() + 60_000;
   let checking = false;
   let checkAgain = false;
@@ -75,7 +79,13 @@ export function startReviewPreview({
   function failed() {
     if (!url) return;
     const local = url === blob;
-    const next = local ? previewUrl : url === previewUrl && !file ? originalUrl : undefined;
+    if (url === previewUrl) copyFailed = true;
+    else originalFailed = true;
+    const next = local
+      ? previewUrl
+      : url === previewUrl && !originalFailed
+        ? originalUrl
+        : undefined;
     if (local) forgetLocalReview(versionId);
     onSource(null);
     release();
@@ -96,6 +106,7 @@ export function startReviewPreview({
   async function discoverCopy() {
     if (
       !refreshCopy ||
+      copyFailed ||
       refreshing ||
       (url && (url === blob || url === previewUrl)) ||
       Date.now() < nextRefresh
@@ -106,7 +117,7 @@ export function startReviewPreview({
     const copy = await refreshCopy().catch(() => undefined);
     refreshing = false;
     if (signal.aborted || !copy || copy === previewUrl) return;
-    if (url) onSource(null);
+    if (url) onBeforeSwitch?.();
     previewUrl = copy;
     url = copy;
     onSource('copy');

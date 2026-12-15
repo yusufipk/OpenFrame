@@ -84,6 +84,61 @@ describe('review preview', () => {
     await vi.advanceTimersByTimeAsync(1);
     expect(video.src).toBe(copy);
     expect(onSource).toHaveBeenLastCalledWith('copy');
+    expect(onSource).not.toHaveBeenCalledWith(null);
+  });
+
+  it.each([true, false])(
+    'does not reload a broken preview on refresh, original allowed %s',
+    async (allowed) => {
+      const video = document.createElement('video');
+      video.load = vi.fn();
+      const refreshCopy = vi.fn(async () => copy + '?renewed');
+      stop = startReviewPreview({
+        video,
+        versionId: 'v2',
+        previewUrl: copy,
+        originalUrl: allowed ? source : undefined,
+        refreshCopy,
+        playlist: () => manifest,
+        refresh: vi.fn(),
+        onSource,
+        onReady,
+      });
+      video.dispatchEvent(new Event('error'));
+      await vi.advanceTimersByTimeAsync(125000);
+      expect(refreshCopy).not.toHaveBeenCalled();
+      expect(video.getAttribute('src')).toBe(allowed ? source : null);
+    }
+  );
+
+  it('ignores a late copy response once HLS is ready', async () => {
+    const video = document.createElement('video');
+    video.load = vi.fn();
+    let resolve!: (url: string) => void;
+    const refreshCopy = vi.fn(
+      () =>
+        new Promise<string>((done) => {
+          resolve = done;
+        })
+    );
+    stop = startReviewPreview({
+      video,
+      versionId: 'v2',
+      originalUrl: source,
+      refreshCopy,
+      playlist: () => manifest,
+      refresh: vi.fn(),
+      onSource,
+      onReady,
+    });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(refreshCopy).toHaveBeenCalledOnce();
+    ready = true;
+    await vi.advanceTimersByTimeAsync(8000);
+    expect(onReady).toHaveBeenCalledOnce();
+    resolve(copy);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(onSource).not.toHaveBeenCalledWith('copy');
   });
 
   const copy = 'https://test.example/preview.mp4';

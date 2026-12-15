@@ -208,6 +208,7 @@ function corsRulesMatchOrigins(
     | {
         AllowedOrigins?: string[];
         AllowedMethods?: string[];
+        AllowedHeaders?: string[];
       }
     | undefined,
   requiredOrigins: string[]
@@ -222,7 +223,10 @@ function corsRulesMatchOrigins(
   const hasPut = methods.has('PUT');
   const hasGet = methods.has('GET') || methods.has('HEAD');
 
-  return hasRequiredOrigins && hasPut && hasGet;
+  const headers = new Set(existing.AllowedHeaders?.map((header) => header.toLowerCase()));
+  const conditionalPut =
+    headers.has('*') || (headers.has('content-type') && headers.has('if-none-match'));
+  return hasRequiredOrigins && hasPut && hasGet && conditionalPut;
 }
 
 export async function ensureR2UploadCors(extraOrigins: string[] = []): Promise<string[]> {

@@ -593,7 +593,9 @@ export function useVideoPlayer({
           });
           return true;
         };
-        let previewFailed = false;
+        let originalFailed = false;
+        let copyFailed = false;
+        let previewSource: 'local' | 'original' | 'copy' | null = null;
         const stopPreviewPlayback = () => {
           if (
             videoEl.readyState >= HTMLMediaElement.HAVE_METADATA &&
@@ -639,15 +641,20 @@ export function useVideoPlayer({
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
+            onBeforeSwitch: () => {
+              stopPreviewPlayback();
+              setIsReady(false);
+            },
             refreshCopy: async () => {
+              if (copyFailed) return;
               const grant = bunnySourceRef.current;
               if (!grant?.mayHaveCopy?.()) return;
               await grant.refresh();
               return grant.getPreviewUrl?.();
             },
-            previewUrl: previewFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
+            previewUrl: copyFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
             originalUrl:
-              autoOriginalAllowed && !previewFailed && bunnyOriginalUrl
+              autoOriginalAllowed && !originalFailed && bunnyOriginalUrl
                 ? currentOriginalUrl()
                 : undefined,
             onSource: (source) => {
@@ -657,9 +664,11 @@ export function useVideoPlayer({
               if (!source) {
                 // A remote copy of an undecodable upload contains the same bytes.
                 stopPreviewPlayback();
-                previewFailed = true;
+                if (previewSource === 'copy') copyFailed = true;
+                else originalFailed = true;
                 setIsReady(false);
               }
+              previewSource = source;
             },
             onReady: () => {
               if (destroyed) return;
@@ -997,7 +1006,7 @@ export function useVideoPlayer({
               wasPlaying: !videoEl.paused,
             };
           }
-          if (reason !== 'switch') previewFailed = true;
+          if (reason !== 'switch') originalFailed = true;
           if (reason === 'decode' && !isAutoOriginal) {
             originalDecodeFailedRef.current = true;
             // Once per page: a remembered Original that never decodes here (ProRes in

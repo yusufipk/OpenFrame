@@ -135,8 +135,20 @@ describe('temporary review copies', () => {
     expect((await get()).status).toBe(404);
     expect(headVideoObject).not.toHaveBeenCalled();
     signedInAs(owner);
+    const withoutConsent = await readData(await get());
+    expect(withoutConsent.previewPending).toBeUndefined();
+    expect(withoutConsent.previewUrl).toBeUndefined();
+    expect(headVideoObject).not.toHaveBeenCalled();
+    await db.videoVersion.update({
+      where: { id: version.id },
+      data: { reviewCopyRequested: true },
+    });
+    vi.mocked(headVideoObject).mockResolvedValueOnce(null);
+    expect((await readData(await get())).previewPending).toBe(true);
     const ok = await get();
-    expect((await readData(ok)).previewUrl).toBe('https://storage.test/preview');
+    const payload = await readData(ok);
+    expect(payload.previewUrl).toBe('https://storage.test/preview');
+    expect(payload.previewPending).toBeUndefined();
     expect(ok.headers.get('cache-control')).toContain('no-store');
     expect(signReviewCopy).toHaveBeenCalledWith(
       vi.mocked(createPresignedVideoPutUrl).mock.calls[0][0],
@@ -167,6 +179,6 @@ describe('temporary review copies', () => {
       data: { createdAt: new Date(Date.now() - 25 * 3600000) },
     });
     expect((await readData(await get())).previewUrl).toBeUndefined();
-    expect(headVideoObject).toHaveBeenCalledTimes(3);
+    expect(headVideoObject).toHaveBeenCalledTimes(4);
   });
 });

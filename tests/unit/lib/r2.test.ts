@@ -714,9 +714,22 @@ describe('ensureR2UploadCors', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
+  it('keeps an existing restrictive rule and adds one for conditional uploads', async () => {
+    const existing = { ...managedRule, AllowedHeaders: ['Content-Type'] };
+    send.mockResolvedValueOnce({ CORSRules: [existing] } as never);
+    await ensureR2UploadCors();
+    expect(inputAt(1)).toMatchObject({ CORSConfiguration: { CORSRules: [existing, managedRule] } });
+  });
+
   it('leaves an existing rule alone when it already covers the origin', async () => {
     send.mockResolvedValueOnce({
-      CORSRules: [{ AllowedOrigins: ['https://app.example.com'], AllowedMethods: ['GET', 'PUT'] }],
+      CORSRules: [
+        {
+          AllowedOrigins: ['https://app.example.com'],
+          AllowedMethods: ['GET', 'PUT'],
+          AllowedHeaders: ['Content-Type', 'If-None-Match'],
+        },
+      ],
     } as never);
 
     await expect(ensureR2UploadCors()).resolves.toEqual(['https://app.example.com']);
@@ -726,7 +739,13 @@ describe('ensureR2UploadCors', () => {
 
   it('accepts HEAD in place of GET on the existing rule', async () => {
     send.mockResolvedValueOnce({
-      CORSRules: [{ AllowedOrigins: ['https://app.example.com'], AllowedMethods: ['head', 'put'] }],
+      CORSRules: [
+        {
+          AllowedOrigins: ['https://app.example.com'],
+          AllowedMethods: ['head', 'put'],
+          AllowedHeaders: ['*'],
+        },
+      ],
     } as never);
 
     await ensureR2UploadCors();

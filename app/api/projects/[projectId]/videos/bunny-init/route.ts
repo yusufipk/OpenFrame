@@ -99,28 +99,28 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (!editable) return apiErrors.forbidden();
       // A cancelled upload still has a valid signature. On metered hosts the
       // reservation is released on cancel, so it must still exist to mint a URL.
-      const [attached, active] = await Promise.all([
-        db.videoVersion.findFirst({
-          where: { providerId: 'bunny', videoId },
-          select: {
-            uploadedById: true,
-            createdAt: true,
-            sizeBytes: true,
-            video: { select: { id: true, projectId: true, folderId: true } },
-          },
-        }),
-        grant.reservationId
-          ? db.uploadReservation.findFirst({
-              where: {
-                id: grant.reservationId,
-                billedUserId: editable.workspace.ownerId,
-                purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
-                expiresAt: { gt: new Date() },
-              },
-              select: { id: true },
-            })
-          : true,
-      ]);
+      // Saving removes the hold and creates the version in one commit. If
+      // the hold is already gone, the subsequent read must see the new row.
+      const active = grant.reservationId
+        ? await db.uploadReservation.findFirst({
+            where: {
+              id: grant.reservationId,
+              billedUserId: editable.workspace.ownerId,
+              purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
+              expiresAt: { gt: new Date() },
+            },
+            select: { id: true },
+          })
+        : true;
+      const attached = await db.videoVersion.findFirst({
+        where: { providerId: 'bunny', videoId },
+        select: {
+          uploadedById: true,
+          createdAt: true,
+          sizeBytes: true,
+          video: { select: { id: true, projectId: true, folderId: true } },
+        },
+      });
       // The upload can finish before the browser encoder. Keep that upload's
       // short write window bound to its original editor and destination.
       if (
