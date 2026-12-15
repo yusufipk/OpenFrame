@@ -213,6 +213,7 @@ test.describe('new cuts from the desktop', () => {
     await dialog.getByRole('button', { name: 'Add Version 2' }).click();
 
     await expect(dialog).toHaveCount(0, { timeout: 90_000 });
+    await expect(page).toHaveURL(`/projects/${project.id}/videos/${target.id}`);
     expect(await versionsOf(target.id)).toEqual([
       { versionNumber: 1, isActive: false, providerId: 'youtube' },
       { versionNumber: 2, isActive: true, providerId: 'r2' },

@@ -16,7 +16,7 @@ import {
   isPendingBunnyStream,
 } from '@/components/video-page/hooks/bunny-stream-status';
 import { matchesOriginal } from '@/lib/client/review-reload';
-import { readReview, updateReview } from '@/lib/client/upload-review';
+import { readReview, takeR2Time, updateReview } from '@/lib/client/upload-review';
 import {
   forgetLocalReview,
   localReviewFile,
@@ -1189,6 +1189,9 @@ export function useVideoPlayer({
               return;
             }
             const time = readReview(uploadFile)?.time;
+            if (time && time < videoEl.duration) videoEl.currentTime = time;
+          } else if (activeVersionId) {
+            const time = takeR2Time(activeVersionId);
             if (time && time < videoEl.duration) videoEl.currentTime = time;
           }
           setBunnyPlaybackState('none');

@@ -43,7 +43,7 @@ import { useWatchProgress } from '@/components/video-page/hooks/use-watch-progre
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import { useVideoPresence } from '@/components/video-page/hooks/use-video-presence';
 import { VideoPresence } from '@/components/video-page/video-presence';
-import { readReview, updateReview } from '@/lib/client/upload-review';
+import { readReview, takeUploadDraft, updateReview } from '@/lib/client/upload-review';
 import { MAX_UPLOAD_COMMENTS, MAX_UPLOAD_COMMENT_LENGTH } from '@/lib/upload-comments';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import { useVideoPageData } from '@/components/video-page/hooks/use-video-page-data';
@@ -681,8 +681,8 @@ export function VideoPageContent({
   }, [fetchApprovalCandidates, mode, showApprovalRequestDialog]);
 
   const {
-    commentText,
-    setCommentText,
+    commentText: savedText,
+    setCommentText: setSavedText,
     isSubmittingComment,
     isRecording,
     recordingTime,
@@ -770,6 +770,25 @@ export function VideoPageContent({
     fetchVersionComments,
     fetchAssets,
   });
+
+  // Only submitted notes go into the upload request. Carry unfinished text into
+  // the saved version without posting it or replacing another unsent note.
+  const commentText = upload ? (readReview(upload.file)?.draft ?? '') : savedText;
+  const setCommentText = upload
+    ? (draft: string) => updateReview(upload.file, { draft })
+    : setSavedText;
+  useEffect(() => {
+    if (!activeVersionId || mode !== 'dashboard') return;
+    let active = true;
+    queueMicrotask(() => {
+      if (!active) return;
+      const draft = takeUploadDraft(activeVersionId);
+      if (draft) setSavedText((previous) => (previous ? previous + '\n' + draft : draft));
+    });
+    return () => {
+      active = false;
+    };
+  }, [activeVersionId, mode, setSavedText]);
 
   function addUploadComment() {
     if (!upload) return;

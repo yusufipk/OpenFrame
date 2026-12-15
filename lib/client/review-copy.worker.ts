@@ -14,7 +14,7 @@ import { REVIEW_MAX_BYTES, reviewBitrate } from '@/lib/review-copy';
 
 // BlobSource reads ranges on demand. Fragmented MP4 lets the browser store
 // completed fragments as Blobs without allocating a full-size output buffer.
-async function convert(file: File) {
+async function convert(file: File, software = false): Promise<void> {
   const input = new Input({ source: new BlobSource(file), formats: ALL_FORMATS });
   try {
     const [video, audio] = await Promise.all([
@@ -66,13 +66,19 @@ async function convert(file: File) {
       self.postMessage({ blob: new Blob(parts, { type: 'video/mp4' }) });
     };
     const needsHevcDecoder = (await video.getCodec()) === 'hevc' && !(await video.canDecode());
-    if (
-      needsHevcDecoder &&
-      (!audio || copyAudio) &&
-      (await encodeReviewFrames(output, audio, size, seconds, progress))
-    ) {
-      finish();
-      return;
+    if (!software && needsHevcDecoder && (!audio || copyAudio)) {
+      try {
+        if (await encodeReviewFrames(output, audio, size, seconds, progress)) {
+          finish();
+          return;
+        }
+      } catch {
+        // A partial MP4 cannot be reused. Restart once with a clean muxer.
+        self.postMessage({ software: true });
+        await output.cancel().catch(() => {});
+        parts.length = 0;
+        return convert(file, true);
+      }
     }
     if (needsHevcDecoder) {
       self.postMessage({ software: true });

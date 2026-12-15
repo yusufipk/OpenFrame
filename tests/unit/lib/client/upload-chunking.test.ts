@@ -165,7 +165,8 @@ describe('getUploadProgressPercent', () => {
   it('rounds to the nearest percent rather than truncating', () => {
     expect(getUploadProgressPercent(7, 1000)).toBe(1);
     expect(getUploadProgressPercent(4, 1000)).toBe(0);
-    expect(getUploadProgressPercent(995, 1000)).toBe(100);
+    expect(getUploadProgressPercent(995, 1000)).toBe(99);
+    expect(getMultipartProgressPercent([500, 499], 1000)).toBe(99);
   });
 });
 

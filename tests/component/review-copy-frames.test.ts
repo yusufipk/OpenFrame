@@ -13,7 +13,7 @@ function setup() {
       constructor(_: HTMLVideoElement, options: VideoFrameInit) {
         this.timestamp = options.timestamp!;
       }
-      close() {}
+      close = vi.fn();
     }
   );
   vi.spyOn(document, 'createElement').mockReturnValue(video);
@@ -47,12 +47,16 @@ describe('local playback decoder', () => {
     const { video, worker, emit, url, revokeObjectURL } = setup();
     expect(video.src).toBe(url);
     expect(video.muted).toBe(true);
+    Object.defineProperty(video, 'videoWidth', { value: 3840 });
+    video.dispatchEvent(new Event('loadedmetadata'));
     emit(0.25);
     emit(0.28);
     expect(worker.postMessage).toHaveBeenCalledWith(
       { frame: expect.objectContaining({ timestamp: 250000 }) },
-      expect.any(Array)
+      [worker.postMessage.mock.calls[0][0].frame]
     );
+    expect(worker.postMessage.mock.calls[0][0].frame.close).toHaveBeenCalledOnce();
+    worker.dispatchEvent(new MessageEvent('message', { data: { percent: 20 } }));
     video.dispatchEvent(new Event('ended'));
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     worker.dispatchEvent(new MessageEvent('message', { data: { nextFrame: true } }));

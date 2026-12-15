@@ -17,11 +17,18 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
   let busy = false;
   let sent = false;
   let ended = false;
+  let playbackAttempt = 0;
+  let pausedForEncoder = false;
+  let stallTimer: ReturnType<typeof setTimeout> | undefined;
+  let lastPresented = 0;
+  let lastTime = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
 
   function close() {
     if (closed) return;
     closed = true;
+    playbackAttempt++;
+    clearTimeout(stallTimer);
     clearTimeout(timer);
     if (callback) video.cancelVideoFrameCallback(callback);
     document.removeEventListener('visibilitychange', visibility);
@@ -46,17 +53,23 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
   function ack(event: MessageEvent) {
     if (!event.data?.nextFrame || closed) return;
     busy = false;
+    clearTimeout(stallTimer);
     if (ended) finish();
+    else if (pausedForEncoder) {
+      pausedForEncoder = false;
+      visibility();
+    }
   }
   function visibility() {
     if (closed) return;
     clearTimeout(timer);
-    if (document.hidden) {
+    const attempt = ++playbackAttempt;
+    if (document.hidden || pausedForEncoder) {
       video.pause();
     } else {
       if (!sent) timer = setTimeout(fail, 8000);
       void video.play().catch(() => {
-        if (!document.hidden) fail();
+        if (!document.hidden && attempt === playbackAttempt) fail();
       });
     }
   }
@@ -64,6 +77,10 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
     if (closed) return;
     callback = video.requestVideoFrameCallback(next);
     if (busy || document.hidden) return;
+    if (sent && info.mediaTime - lastTime > 0.5 && info.presentedFrames > lastPresented + 1)
+      return fail();
+    lastTime = info.mediaTime;
+    lastPresented = info.presentedFrames;
     try {
       const frame = new VideoFrame(video, { timestamp: Math.round(info.mediaTime * 1e6) });
       try {
@@ -73,6 +90,13 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
       }
       clearTimeout(timer);
       busy = sent = true;
+      // Do not keep decoding and losing frames while the encoder is blocked.
+      stallTimer = setTimeout(() => {
+        if (!closed && busy && !ended) {
+          pausedForEncoder = true;
+          visibility();
+        }
+      }, 100);
     } catch {
       fail();
     }
@@ -83,7 +107,10 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
   document.addEventListener('visibilitychange', visibility);
   video.onerror = fail;
   video.onloadedmetadata = () => {
-    if (!video.videoWidth) fail();
+    if (!video.videoWidth) return fail();
+    // Leave time for the final upload on longer recordings.
+    if (Number.isFinite(video.duration))
+      video.playbackRate = Math.min(3, Math.max(1, video.duration / (24 * 60)));
   };
   video.onended = () => {
     ended = true;

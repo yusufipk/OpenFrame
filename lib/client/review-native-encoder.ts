@@ -32,7 +32,7 @@ export async function encodeReviewFrames(
   let previous = -1;
   async function writeUntil(time: number) {
     if (previous < 0 || time <= previous) return;
-    if (time - previous > 0.5) throw new Error('Missing video frames');
+    // Media timestamps can be sparse for stills and variable-rate footage.
     await videoSource.add(previous, time - previous);
     while (
       packets &&
@@ -59,7 +59,7 @@ export async function encodeReviewFrames(
           return;
         }
         if (data.end && previous >= 0) {
-          await writeUntil(seconds);
+          await writeUntil(Math.max(seconds, previous + 1 / 30));
           if (audio && first) throw new Error('Missing audio');
           await output.finalize();
           resolve(true);
@@ -88,7 +88,8 @@ export async function encodeReviewFrames(
       void receive(event).catch(reject);
     };
     self.postMessage({ readFrames: true });
-  }).finally(() => {
+  }).finally(async () => {
     self.onmessage = null;
+    await packets?.return?.(undefined);
   });
 }

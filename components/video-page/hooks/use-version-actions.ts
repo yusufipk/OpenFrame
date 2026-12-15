@@ -303,7 +303,8 @@ export function useVersionActions({
       if (mode === 'file' && versionFile && finalProviderId === 'bunny') {
         rememberLocalReview(newVersion.id, versionFile, readReview(versionFile)?.time);
       }
-      if (mode === 'file' && versionFile) finishReview(versionFile, true);
+      if (mode === 'file' && versionFile)
+        finishReview(versionFile, true, newVersion.id, finalProviderId === 'r2');
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));

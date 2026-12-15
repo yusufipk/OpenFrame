@@ -1,13 +1,14 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Dialog } from 'radix-ui';
 import { ArrowLeft, Check, Film, Loader2, MonitorPlay } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { readReview, subscribeReview, updateReview } from '@/lib/client/upload-review';
 import { subscribeCopyOffer, readCopyOffer } from '@/lib/client/review-copy';
+import { beginUnloadGuard } from '@/lib/client/unload-guard';
 import { reviewBitrate } from '@/lib/review-copy';
 import type { VideoData } from '@/components/video-page/types';
 
@@ -26,6 +27,7 @@ const ReviewPage = dynamic(
 
 export function LocalUploadPreview({ file, progress }: { file?: File | null; progress: number }) {
   const [open, setOpen] = useState(true);
+  useEffect(() => (file ? beginUnloadGuard() : undefined), [file]);
   if (!file) return null;
   if (!open)
     return (
@@ -184,7 +186,8 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
               </div>
               {offer &&
                 (offer.status !== 'offer' ||
-                  (!review?.saving && (!duration || reviewBitrate(duration) > 0))) && (
+                  (!review?.saving &&
+                    (!Number.isFinite(duration) || !duration || reviewBitrate(duration) > 0))) && (
                   <div className="flex flex-col gap-2 border-t bg-muted/40 p-3 md:flex-row md:items-center md:justify-between">
                     <div className="flex items-center gap-2">
                       {offer.status === 'done' ? (

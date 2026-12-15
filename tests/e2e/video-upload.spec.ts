@@ -96,6 +96,7 @@ test('a video file is uploaded to object storage and a second version is added',
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
     await expect(review.getByTitle('Jump to this timestamp')).toBeVisible();
     await expect(review.getByTitle('Record voice comment')).toHaveCount(0);
+    await review.getByPlaceholder('Add a comment...').fill('Draft for later');
     await review.getByRole('button', { name: 'Back to upload' }).click();
     await page.getByRole('button', { name: 'Review upload' }).click();
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
@@ -114,7 +115,9 @@ test('a video file is uploaded to object storage and a second version is added',
   await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/(?!new$)[^/]+$`), {
     timeout: 90000,
   });
+  await expect(page.getByPlaceholder('Add a comment...')).toHaveValue('Draft for later');
   await page.reload();
+  await expect(page.getByText('Draft for later', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Trim the opening shot').first()).toBeVisible();
 
   // --- second version ------------------------------------------------------

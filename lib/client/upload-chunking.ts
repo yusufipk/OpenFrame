@@ -54,7 +54,9 @@ export function getPartByteRange(
 /** Whole-percent progress for a single-request upload. */
 export function getUploadProgressPercent(loadedBytes: number, totalBytes: number): number {
   if (totalBytes <= 0) return 0;
-  return Math.round((loadedBytes / totalBytes) * 100);
+  return loadedBytes >= totalBytes
+    ? 100
+    : Math.min(99, Math.round((loadedBytes / totalBytes) * 100));
 }
 
 /**
@@ -71,7 +73,7 @@ export function getMultipartProgressPercent(
 ): number {
   if (totalBytes <= 0) return 0;
   const loaded = loadedBytesPerPart.reduce((sum, value) => sum + value, 0);
-  return Math.min(100, Math.round((loaded / totalBytes) * 100));
+  return getUploadProgressPercent(loaded, totalBytes);
 }
 
 /**

@@ -1,5 +1,6 @@
 'use client';
 
+import { beginUnloadGuard } from '@/lib/client/unload-guard';
 import { sendReviewFrames } from '@/lib/client/review-copy-frames';
 import { toast } from 'sonner';
 import { REVIEW_MIN_BYTES, REVIEW_MAX_BYTES, REVIEW_JOB_MS } from '@/lib/review-copy';
@@ -39,6 +40,8 @@ export function offerReviewCopy(file: File, grant: Grant) {
   let worker: Worker | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
+  const frames = new AbortController();
+  let releaseGuard: (() => void) | undefined;
   let background = false;
   const toastId = 'preview-' + grant.videoId;
   let state: State;
@@ -67,12 +70,14 @@ export function offerReviewCopy(file: File, grant: Grant) {
   const stop = (result?: State) => {
     worker?.terminate();
     clearTimeout(timer);
+    frames.abort();
     controller.abort();
+    releaseGuard?.();
     show(result);
   };
   const cancel = () => stop();
   const failed = (label = '720p conversion failed on this device.') => {
-    if (!controller.signal.aborted) stop({ status: 'failed', label });
+    if (!controller.signal.aborted) stop({ status: 'failed', label, localCopy: state.localCopy });
   };
   const working = (label: string) => show({ status: 'working', label, action: cancel });
   const upload = async (blob: Blob) => {
@@ -109,6 +114,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
   };
   function start() {
     if (controller.signal.aborted || state.status !== 'offer') return;
+    releaseGuard = beginUnloadGuard();
     working('Creating 720p preview');
     try {
       worker = new Worker(new URL('./review-copy.worker.ts', import.meta.url), { type: 'module' });
@@ -120,6 +126,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
         if (controller.signal.aborted) return;
         if (data.nextFrame) return;
         if (data.software) {
+          frames.abort();
           usingFrames = false;
           working('Creating 720p preview with software decoding');
           return;
@@ -127,7 +134,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
         if (data.readFrames) {
           usingFrames = true;
           working('Creating 720p preview · Keep this tab visible');
-          sendReviewFrames(file, activeWorker, controller.signal);
+          sendReviewFrames(file, activeWorker, frames.signal);
           return;
         }
         if (data.blob instanceof Blob) {

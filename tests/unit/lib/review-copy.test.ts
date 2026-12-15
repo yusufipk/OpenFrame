@@ -73,6 +73,7 @@ describe('720p opt-in', () => {
     const file = { size: 8000000000 } as File;
     const job = offerReviewCopy(file, grant)!;
     readCopyOffer(file)?.action?.();
+    workers[0].onmessage?.({ data: { nextFrame: true } });
     vi.advanceTimersByTime(21000);
     workers[0].onmessage?.({ data: { percent: 0.3 } });
     expect(readCopyOffer(file)?.label).toContain('0.3%');
@@ -90,6 +91,7 @@ describe('720p opt-in', () => {
     workers[0].onmessage?.({ data: { blob: new Blob(['copy']) } });
     await vi.waitFor(() => expect(readCopyOffer(file)?.label).toContain('Could not upload'));
     expect(fetch).toHaveBeenCalledTimes(1);
+    expect(readCopyOffer(file)?.localCopy?.name).toBe('preview.mp4');
   });
   it('starts only on consent, stops on cancel and ignores a late result', async () => {
     const file = { size: 7000000001 } as File;
