@@ -273,6 +273,26 @@ export function VideoDragDropUploader({
     toast.info('Upload cancelled');
   }, [isUploading, resetUploadState]);
 
+  // Same-document Back/Forward does not fire beforeunload. Ask before the
+  // app router unmounts the queue. Only restore the URL on a declined exit.
+  useEffect(() => {
+    if (!isUploading) return;
+    const url = window.location.href;
+    const state = window.history.state;
+    const onHistoryChange = (event: PopStateEvent) => {
+      if (
+        window.confirm('Leaving this page will cancel the upload. Are you sure you want to leave?')
+      ) {
+        void cancelPendingUpload();
+        return;
+      }
+      event.stopImmediatePropagation();
+      window.history.pushState(state, '', url);
+    };
+    window.addEventListener('popstate', onHistoryChange, true);
+    return () => window.removeEventListener('popstate', onHistoryChange, true);
+  }, [isUploading, cancelPendingUpload]);
+
   const uploadQueueToProject = useCallback(
     async (
       files: File[],

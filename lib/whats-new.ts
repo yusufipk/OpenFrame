@@ -19,7 +19,7 @@ export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
     date: '2026-12-15',
     title: 'Review while you upload',
     description:
-      'Use the full player and timeline to review a local video while it uploads. Your comments follow you into the saved video. You can also make a 720p preview for sharing.',
+      'Follow upload progress while you review a video and leave timed comments. You can also make a 720p preview for sharing.',
   },
   {
     date: '2026-10-29',

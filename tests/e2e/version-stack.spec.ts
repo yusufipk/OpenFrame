@@ -150,6 +150,67 @@ test.describe('new cuts from the desktop', () => {
   // A MinIO PUT and a cold `next build` route per upload.
   test.setTimeout(120_000);
 
+  for (const width of [1440, 390]) {
+    test(`project drop keeps upload feedback above the navigation at ${width}px`, async ({
+      page,
+      seed,
+      seededUser,
+    }) => {
+      const { project } = await seed.project(seededUser);
+      await page.setViewportSize({ width, height: width === 390 ? 844 : 900 });
+      await page.goto(`/projects/${project.id}`);
+      const files = page.getByRole('heading', { name: project.name, exact: true });
+      await expect(files).toBeVisible();
+      await page.evaluate(() => window.history.pushState(null, '', '?review=1'));
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      let puts = 0;
+      await page.route('**/*', async (route) => {
+        if (route.request().method() === 'PUT') {
+          puts++;
+          await gate;
+        }
+        await route.continue();
+      });
+      try {
+        await dropSampleVideo(page, files);
+        await expect.poll(() => puts).toBe(1);
+        const review = page.getByRole('dialog', { name: 'sample.mp4' });
+        await expect(review.getByLabel('Local preview')).toBeVisible();
+        const status = review.getByRole('status').first();
+        await expect(status).toHaveText(/^Uploading|^Waiting for upload confirmation/);
+        // Radix disables pointer events behind the dialog, so hit testing
+        // alone misses a header that is still painted on top of the status.
+        const nav = page.locator('header').filter({ hasText: 'OpenFrame' }).first();
+        const layer = (el: Element) => Number(getComputedStyle(el).zIndex);
+        expect(await review.evaluate(layer)).toBeGreaterThan(await nav.evaluate(layer));
+        await expect(status).toBeInViewport();
+        await expect(review.getByRole('progressbar', { name: 'Upload progress' })).toBeInViewport();
+        const warningText = page.waitForEvent('dialog', { timeout: 5000 });
+        await page.evaluate(() => window.history.back());
+        const prompt = await warningText;
+        await prompt.dismiss();
+        expect(prompt.message()).toContain('cancel the upload');
+        await expect(page).toHaveURL(`/projects/${project.id}?review=1`);
+        await expect(status).toBeInViewport();
+        await review.getByRole('button', { name: 'Back to upload' }).click();
+        const warning = page.getByRole('alertdialog');
+        await expect(warning).toContainText('Your upload will continue in this tab.');
+        await warning.getByRole('button', { name: 'Stay in review' }).click();
+        await expect(review).toBeVisible();
+        await page.keyboard.press('Escape');
+        await warning.getByRole('button', { name: 'Back to upload' }).click();
+        await expect(page.getByRole('button', { name: 'Review upload' })).toBeVisible();
+        expect(puts).toBe(1);
+      } finally {
+        release();
+      }
+      await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/[^/]+$`));
+    });
+  }
+
   test('a file dropped on a card becomes its new version, not a new file', async ({
     page,
     seed,
