@@ -64,6 +64,7 @@ import type {
 
 interface CommentsPaneProps {
   uploading?: boolean;
+  savingUpload?: boolean;
   isImage?: boolean;
   showComments: boolean;
   comments: Comment[];
@@ -172,6 +173,7 @@ function voiceNoteFileName(
 
 export const CommentsPane = memo(function CommentsPane({
   uploading = false,
+  savingUpload = false,
   isImage = false,
   showComments,
   comments,
@@ -301,13 +303,14 @@ export const CommentsPane = memo(function CommentsPane({
           'flex-1 min-h-72 border-t wide:min-h-0 wide:flex-none wide:w-80 wide:shrink-0 wide:border-t-0 wide:border-l',
           !showComments && 'hidden'
         )}
+        inert={savingUpload}
         onDragOver={(e) => {
-          if (uploading || activePane !== 'comments') return;
+          if (activePane !== 'comments') return;
           e.preventDefault();
           setIsPaneDraggingOver(true);
         }}
         onDragEnter={(e) => {
-          if (uploading || activePane !== 'comments') return;
+          if (activePane !== 'comments') return;
           e.preventDefault();
           setIsPaneDraggingOver(true);
         }}
@@ -316,7 +319,7 @@ export const CommentsPane = memo(function CommentsPane({
         }}
         onDrop={(e) => {
           setIsPaneDraggingOver(false);
-          if (uploading || activePane !== 'comments') return;
+          if (activePane !== 'comments') return;
           handleDrop(
             e,
             editingCommentId !== null ? 'edit' : replyingTo !== null ? 'reply' : 'comment'
@@ -625,18 +628,16 @@ export const CommentsPane = memo(function CommentsPane({
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end">
-                              {!uploading && (
-                                <DropdownMenuItem
-                                  onClick={() => {
-                                    clearReplyRangeSelection();
-                                    setReplyingTo(comment.id);
-                                    setReplyText('');
-                                  }}
-                                >
-                                  <Reply className="h-4 w-4 mr-2" />
-                                  Reply
-                                </DropdownMenuItem>
-                              )}
+                              <DropdownMenuItem
+                                onClick={() => {
+                                  clearReplyRangeSelection();
+                                  setReplyingTo(comment.id);
+                                  setReplyText('');
+                                }}
+                              >
+                                <Reply className="h-4 w-4 mr-2" />
+                                Reply
+                              </DropdownMenuItem>
                               {canEditComment && (
                                 <DropdownMenuItem onClick={() => startEditingComment(comment)}>
                                   <Pencil className="h-4 w-4 mr-2" />
@@ -1447,7 +1448,7 @@ export const CommentsPane = memo(function CommentsPane({
                       </div>
                     )}
 
-                    {!uploading && !isReplying && !isEditing && (
+                    {!isReplying && !isEditing && (
                       <button
                         onClick={() => {
                           clearReplyRangeSelection();

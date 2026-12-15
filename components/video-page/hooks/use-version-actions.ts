@@ -1,6 +1,11 @@
 'use client';
 
-import { freezeReview, finishReview, readReview } from '@/lib/client/upload-review';
+import {
+  saveUploadThreads,
+  freezeReview,
+  finishReview,
+  readReview,
+} from '@/lib/client/upload-review';
 import { offerReviewCopy } from '@/lib/client/review-copy';
 import { rememberLocalReview, forgetLocalReview } from '@/lib/client/local-review';
 import { useState, type Dispatch, type SetStateAction } from 'react';
@@ -308,8 +313,10 @@ export function useVersionActions({
           readReview(versionFile)?.time
         );
       }
-      if (mode === 'file' && versionFile)
+      if (mode === 'file' && versionFile) {
+        await saveUploadThreads(versionFile, videoId, newVersion);
         finishReview(versionFile, true, newVersion, finalProviderId === 'r2');
+      }
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));

@@ -3,6 +3,9 @@
 // is a workspace ADMIN who is not the owner, because an upload by the owner would
 // pass whether the route recorded the caller or the owner.
 
+import { POST as uploadImage } from '@/app/api/upload/image/route';
+import { POST as uploadAudio } from '@/app/api/upload/audio/route';
+import { POST as postComment } from '@/app/api/versions/[versionId]/comments/route';
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { notifyProjectTeam } from '@/lib/notifications';
@@ -55,12 +58,25 @@ function newVideoRequest(projectId: string, headers?: Record<string, string>) {
 }
 
 describe('version uploader', () => {
-  it('writes only the uploading editor’s timed text with the new video and version', async () => {
+  it('writes the uploading editor’s validated ranges, drawings and tags with the new video and version', async () => {
     vi.stubEnv('BUNNY_UPLOAD_TOKEN_SECRET', 'test-secret');
     const { workspace, project, owner } = await seedProject();
     const editor = await addEditor(workspace.id);
     signedInAs(editor);
     const projectId = project.id;
+    const tag = await db.commentTag.create({
+      data: { projectId, name: 'Review', color: '#abcdef' },
+    });
+    const strokes = [
+      {
+        points: [
+          { x: 0.2, y: 0.1 },
+          { x: 0.4, y: 0.7 },
+        ],
+        color: '#123456',
+        width: 3,
+      },
+    ];
     const body = (id: string, targetVideoId?: string) => ({
       title: 'Sample',
       videoUrl: 'https://iframe.mediadelivery.net/embed/42/' + id,
@@ -76,7 +92,15 @@ describe('version uploader', () => {
       }),
       reviewCopyRequested: true,
       uploadComments: [
-        { content: 'Trim ' + id, timestamp: 12.25, authorId: owner.id, voiceUrl: 'unexpected' },
+        {
+          content: 'Trim ' + id,
+          timestamp: 12.25,
+          timestampEnd: 14.5,
+          annotationData: strokes,
+          tagId: tag.id,
+          authorId: owner.id,
+          voiceUrl: 'unexpected',
+        },
       ],
     });
     const path = '/api/projects/' + projectId + '/videos';
@@ -89,6 +113,20 @@ describe('version uploader', () => {
     );
     expect(invalid.status).toBe(400);
     expect(await db.video.count()).toBe(0);
+    for (const invalid of [{ timestampEnd: 2 }, { annotationData: [{ bad: true }] }]) {
+      const result = await callRoute(
+        addVideo,
+        apiRequest(path, {
+          body: {
+            ...body('bad'),
+            uploadComments: [{ content: 'invalid', timestamp: 3, ...invalid }],
+          },
+        }),
+        { projectId }
+      );
+      expect(result.status).toBe(400);
+      expect(await db.video.count()).toBe(0);
+    }
     const first = await callRoute(addVideo, apiRequest(path, { body: body('clip-first') }), {
       projectId,
     });
@@ -113,12 +151,24 @@ describe('version uploader', () => {
     expect(
       await db.comment.findMany({
         orderBy: { content: 'asc' },
-        select: { authorId: true, timestamp: true, versionId: true, content: true, voiceUrl: true },
+        select: {
+          authorId: true,
+          timestamp: true,
+          timestampEnd: true,
+          annotationData: true,
+          tagId: true,
+          versionId: true,
+          content: true,
+          voiceUrl: true,
+        },
       })
     ).toEqual([
       {
         authorId: editor.id,
         timestamp: 12.25,
+        timestampEnd: 14.5,
+        annotationData: JSON.stringify(strokes),
+        tagId: tag.id,
         content: 'Trim clip-first',
         versionId: versions[0].id,
         voiceUrl: null,
@@ -126,6 +176,9 @@ describe('version uploader', () => {
       {
         authorId: editor.id,
         timestamp: 12.25,
+        timestampEnd: 14.5,
+        annotationData: JSON.stringify(strokes),
+        tagId: tag.id,
         content: 'Trim clip-second',
         versionId: (await readData(second)).id,
         voiceUrl: null,
@@ -280,4 +333,37 @@ describe('version uploader', () => {
     expect(rowFor(owner.id)?.valueEvents7).toBe(1);
     expect(rowFor(editor.id)?.valueEvents7).toBe(0);
   });
+});
+
+it('blocks a deferred attachment or reply when another editor takes over the session', async () => {
+  const { owner, workspace, version, video } = await seedVersion();
+  signedInAs(await addEditor(workspace.id));
+  const headers = { 'x-openframe-upload-owner': owner.id };
+  for (const [kind, route] of [
+    ['audio', uploadAudio],
+    ['image', uploadImage],
+  ] as const) {
+    const form = new FormData();
+    form.append('videoId', video.id);
+    form.append(kind, new File([new Uint8Array(PNG)], 'image.png', { type: 'image/png' }));
+    const result = await callRoute(
+      route,
+      apiRequest('/api/upload/' + kind, {
+        headers: { ...headers, 'content-length': '420' },
+        rawBody: form,
+      })
+    );
+    expect(result.status).toBe(403);
+  }
+  const response = await callRoute(
+    postComment,
+    apiRequest('/api/versions/' + version.id + '/comments', {
+      headers,
+      body: { content: 'pending', timestamp: 1 },
+    }),
+    { versionId: version.id }
+  );
+  expect(response.status).toBe(403);
+  expect(await db.comment.count({ where: { versionId: version.id } })).toBe(0);
+  expect(r2Send).not.toHaveBeenCalled();
 });

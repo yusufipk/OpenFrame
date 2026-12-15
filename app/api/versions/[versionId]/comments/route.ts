@@ -192,6 +192,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     if (limited) return limited;
 
     const session = await getSession();
+    const uploadOwner = request.headers.get('x-openframe-upload-owner');
+    if (uploadOwner !== null && uploadOwner !== session?.user?.id)
+      return apiErrors.forbidden('Upload session changed');
     const { versionId } = await params;
     const userId = session?.user?.id;
 

@@ -14,6 +14,7 @@
 // upload form is /projects/{id}/videos/new, which does have a file input, and
 // that is what this spec drives.
 import path from 'node:path';
+import { db } from '@/lib/db';
 import { test, expect } from './fixtures';
 import { REPO_ROOT } from '../helpers/env';
 
@@ -29,6 +30,9 @@ test('a video file is uploaded to object storage and a second version is added',
   seededUser,
 }) => {
   const { project } = await seed.project(seededUser);
+  const tag = await db.commentTag.create({
+    data: { projectId: project.id, name: 'Review cut', color: '#123456' },
+  });
   const title = `Uploaded Video ${Date.now()}`;
 
   await page.goto(`/projects/${project.id}/videos/new`);
@@ -91,11 +95,60 @@ test('a video file is uploaded to object storage and a second version is added',
     await expect(preview).toHaveJSProperty('paused', true);
     await expect(review.getByText(/^Uploading/)).toBeVisible();
     await expect(review.getByRole('button', { name: 'Create & upload' })).toHaveCount(0);
+    await review.getByRole('button', { name: 'Set In', exact: true }).click();
+    await preview.evaluate(
+      (el) =>
+        new Promise<void>((resolve) => {
+          el.addEventListener('seeked', () => resolve(), { once: true });
+          (el as HTMLVideoElement).currentTime = 1.5;
+        })
+    );
+    await expect(review.getByRole('button', { name: 'Set Out', exact: true })).toBeVisible();
+    await review.getByRole('button', { name: 'Set Out', exact: true }).click();
+    await review.getByTitle('Select tag').click();
+    await page.getByRole('menuitem', { name: /Review cut/ }).click();
+    await review.getByTitle('Draw annotation on video').click();
+    const canvas = review.getByLabel('Annotation canvas', { exact: true });
+    const bounds = await canvas.boundingBox();
+    if (!bounds) throw new Error('Missing annotation surface');
+    await page.mouse.move(bounds.x + bounds.width * 0.3, bounds.y + bounds.height * 0.3);
+    await page.mouse.down();
+    await page.mouse.move(bounds.x + bounds.width * 0.7, bounds.y + bounds.height * 0.6, {
+      steps: 8,
+    });
+    await page.mouse.up();
     await review.getByPlaceholder('Add a comment...').fill('Trim the opening shot');
     await review.getByRole('button', { name: 'Add comment' }).click();
     await expect(review.getByText('Trim the opening shot')).toBeVisible();
     await expect(review.getByTitle('Jump to this timestamp')).toBeVisible();
-    await expect(review.getByTitle('Record voice comment')).toHaveCount(0);
+    await expect(review.getByText('Annotated', { exact: true })).toBeVisible();
+    await expect(review.getByTitle('Record voice comment')).toBeVisible();
+    const chooser = page.waitForEvent('filechooser');
+    await review.getByTitle(/Attach images/).click();
+    await (
+      await chooser
+    ).setFiles({
+      name: 'frame.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from(
+        'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+        'base64'
+      ),
+    });
+    await expect(review.getByAltText('Preview 1')).toBeVisible();
+    await review.getByPlaceholder('Add a comment...').fill('See reference');
+    await review.getByRole('button', { name: 'Add comment' }).click();
+    await expect(review.getByRole('button', { name: 'Open image preview' })).toBeVisible();
+    await review
+      .getByRole('button', { name: 'Open image preview' })
+      .locator('../..')
+      .getByRole('button', { name: 'Reply', exact: true })
+      .click();
+    const reply = review.getByPlaceholder('Write a reply...');
+    await reply.fill('Check contrast');
+    await reply.press('Control+Enter');
+    await expect(review.getByText('Check contrast')).toBeVisible();
+    expect(await db.comment.count({ where: { authorId: seededUser.id } })).toBe(0);
     await review.getByPlaceholder('Add a comment...').fill('Draft for later');
     await review.getByRole('button', { name: 'Back to upload' }).click();
     await page.getByRole('alertdialog').getByRole('button', { name: 'Back to upload' }).click();
@@ -120,6 +173,20 @@ test('a video file is uploaded to object storage and a second version is added',
   await page.reload();
   await expect(page.getByText('Trim the opening shot').first()).toBeVisible();
   await expect(page.getByText('Draft for later', { exact: true })).toHaveCount(0);
+  await expect(page.getByText('Check contrast')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Open image preview' })).toBeVisible();
+  const note = await db.comment.findFirstOrThrow({
+    where: { authorId: seededUser.id, content: 'Trim the opening shot' },
+  });
+  expect(JSON.parse(note.annotationData!)).toHaveLength(1);
+  expect(note.timestampEnd).toBeGreaterThan(note.timestamp);
+  expect(note.tagId).toBe(tag.id);
+  const image = await db.comment.findFirstOrThrow({
+    where: { versionId: note.versionId, content: 'See reference' },
+    include: { replies: true, images: true },
+  });
+  expect(image.images[0].url).toMatch(/^\/api\/upload\/image\//);
+  expect(image.replies.map((r) => r.content)).toEqual(['Check contrast']);
 
   // --- second version ------------------------------------------------------
 

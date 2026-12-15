@@ -1,6 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import { act, renderHook, type RenderHookResult } from '@testing-library/react';
+import {
+  finishReview,
+  freezeReview,
+  readReview,
+  saveUploadThreads,
+} from '@/lib/client/upload-review';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import type { Comment, CommentTag, VideoData } from '@/components/video-page/types';
 import { buildLiveWebm, readWebmDuration } from '../../helpers/webm-fixture';
@@ -1177,7 +1183,10 @@ describe('useCommentActions voice recording', () => {
     ondataavailable: ((event: { data: Blob }) => void) | null = null;
     onstop: (() => void) | null = null;
 
-    constructor(_stream: unknown, options: { mimeType: string }) {
+    constructor(
+      readonly stream: unknown,
+      options: { mimeType: string }
+    ) {
       this.mimeType = options.mimeType;
       recorders.push(this);
     }
@@ -1216,6 +1225,39 @@ describe('useCommentActions voice recording', () => {
     if (!blob) return null;
     return readWebmDuration(new Uint8Array(await blob.arrayBuffer()));
   }
+
+  it('stages voice locally, then posts against the saved version with its uploader and duration', async () => {
+    const file = new File(['video'], 'cut.mov');
+    const harness = renderActions({
+      uploadFile: file,
+      uploadReady: true,
+      videoId: '',
+      activeVersionId: null,
+      activeVersion: { ...makeVideo().versions[0], comments: [] },
+    });
+    await act(async () => {
+      await harness.result.current.actions.startRecording();
+    });
+    vi.setSystemTime(Date.now() + 5000);
+    await act(async () => harness.result.current.actions.stopRecording());
+    await act(async () => harness.result.current.actions.submitCommentWithMedia());
+    expect(readReview(file)?.comments[0]?.voiceDuration).toBeCloseTo(5);
+    expect(freezeReview(file)).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await saveUploadThreads(file, 'vid1', { id: ACTIVE_VERSION, uploadedById: 'user1' });
+    const [[, request]] = callsTo('/api/upload/audio', 'POST');
+    expect(request.body.get('videoId')).toBe('vid1');
+    expect(request.headers['x-openframe-upload-owner']).toBe('user1');
+    expect(request.body.get('audio').size).toBeGreaterThan(0);
+    const posts = callsTo('/api/versions/ver1/comments', 'POST');
+    expect(posts).toHaveLength(1);
+    expect(bodyOf(posts[0])).toMatchObject({
+      voiceDuration: 5,
+      voiceUrl: 'https://cdn.example.com/note.webm',
+      timestamp: 12,
+    });
+    finishReview(file, true);
+  });
 
   it('counts the time the tab spent in the background', async () => {
     const harness = renderActions();
