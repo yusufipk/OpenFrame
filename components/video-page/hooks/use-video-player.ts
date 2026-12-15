@@ -1815,7 +1815,7 @@ export function useVideoPlayer({
           file,
           base + 'original',
           AbortSignal.any([controller.signal, AbortSignal.timeout(10000)]),
-          grant.refresh
+          grant?.refresh
         );
         if (controller.signal.aborted) return;
         if (!match) {
