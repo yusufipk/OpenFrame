@@ -85,6 +85,34 @@ describe('temporary review copies', () => {
     expect((await put(token)).status).toBe(409);
     expect(createPresignedVideoPutUrl).toHaveBeenCalledOnce();
   });
+  it('uses the saved opt-in when a metered upload consumes its reservation', async () => {
+    const { owner, project, video, grant, put } = await setup();
+    signedInAs(owner);
+    const reservation = await createUploadReservation({
+      billedUserId: owner.id,
+      sizeBytes: BigInt(8000000000),
+      purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
+    });
+    const token = grant(8000000000, reservation.id);
+    const { POST: save } =
+      await import('@/app/api/projects/[projectId]/videos/[videoId]/versions/route');
+    const saved = await callRoute(
+      save,
+      apiRequest('/api/projects/' + project.id + '/videos/' + video.id + '/versions', {
+        body: {
+          providerId: 'bunny',
+          providerVideoId: videoId,
+          videoUrl: 'https://iframe.mediadelivery.net/embed/1/' + videoId,
+          uploadToken: token,
+          reviewCopyRequested: true,
+        },
+      }),
+      { projectId: project.id, videoId: video.id }
+    );
+    expect(saved.status).toBe(201);
+    expect(await db.uploadReservation.count({ where: { id: reservation.id } })).toBe(0);
+    expect((await put(token)).status).toBe(200);
+  });
   it('requires the uploading user, matching grant, and a bounded preview for a large upload', async () => {
     const { put, grant, owner, attach } = await setup();
     const token = grant();
@@ -111,6 +139,12 @@ describe('temporary review copies', () => {
     expect(await db.videoVersion.count({ where: { id: version.id } })).toBe(1);
     expect(createPresignedVideoPutUrl).toHaveBeenCalledOnce();
     await db.videoVersion.update({ where: { id: version.id }, data: { uploadedById: owner.id } });
+    expect((await put(token)).status).toBe(409);
+    expect(createPresignedVideoPutUrl).toHaveBeenCalledOnce();
+    await db.videoVersion.update({
+      where: { id: version.id },
+      data: { reviewCopyRequested: true },
+    });
     expect((await put(token)).status).toBe(200);
     await db.videoVersion.update({
       where: { id: version.id },

@@ -115,6 +115,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       const attached = await db.videoVersion.findFirst({
         where: { providerId: 'bunny', videoId },
         select: {
+          reviewCopyRequested: true,
           uploadedById: true,
           createdAt: true,
           sizeBytes: true,
@@ -125,7 +126,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       // short write window bound to its original editor and destination.
       if (
         attached
-          ? attached.uploadedById !== session.user.id ||
+          ? !attached.reviewCopyRequested ||
+            attached.uploadedById !== session.user.id ||
             attached.sizeBytes !== grant.declaredSizeBytes ||
             attached.video.projectId !== projectId ||
             (grant.targetVideoId

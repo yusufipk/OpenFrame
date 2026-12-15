@@ -108,6 +108,9 @@ describe('review preview', () => {
       await vi.advanceTimersByTimeAsync(125000);
       expect(refreshCopy).not.toHaveBeenCalled();
       expect(video.getAttribute('src')).toBe(allowed ? source : null);
+      ready = true;
+      await vi.advanceTimersByTimeAsync(8000);
+      expect(onReady).toHaveBeenCalledOnce();
     }
   );
 
