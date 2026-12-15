@@ -15,7 +15,7 @@ import {
   attachBunnyHls,
   isPendingBunnyStream,
 } from '@/components/video-page/hooks/bunny-stream-status';
-import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
+import { forgetLocalReview, localReviewFile, takeUploadTime } from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
@@ -105,7 +105,7 @@ interface UseVideoPlayerParams {
    * Where a Bunny version's signed URLs come from. `embedUrl` is the first grant;
    * reloads read the latest one so an expired token can be replaced mid-session.
    */
-  bunnySource?: Pick<BunnyPlaybackSource, 'getLatestBaseUrl' | 'refresh'>;
+  bunnySource?: Pick<BunnyPlaybackSource, 'getLatestBaseUrl' | 'refresh' | 'getPreviewUrl'>;
 }
 
 export function useVideoPlayer({
@@ -237,6 +237,7 @@ export function useVideoPlayer({
     bunnySourcePreference === 'original' && !autoOriginalAllowed && !originalPickedHere
       ? 'auto'
       : bunnySourcePreference;
+  const [isReviewCopy, setIsReviewCopy] = useState(false);
   const [isLocalPreview, setIsLocalPreview] = useState(false);
   const [activeBunnySource, setActiveBunnySource] = useState<'hls' | 'original'>('hls');
   const [autoPlaysOriginal, setAutoPlaysOriginal] = useState(false);
@@ -407,6 +408,7 @@ export function useVideoPlayer({
     previousVersionKeyRef.current = currentVersionKey;
     if (versionChanged) bunnySourceSwitchResumeRef.current = null;
     setIsLocalPreview(false);
+    setIsReviewCopy(false);
 
     setIsReady(false);
     setBunnyPlaybackState('none');
@@ -522,6 +524,7 @@ export function useVideoPlayer({
           autoOriginalAllowed &&
           preferredHeightRef.current === null &&
           !skipAutoOriginalRef.current &&
+          !bunnySourceRef.current?.getPreviewUrl?.() &&
           !!bunnyOriginalUrl &&
           (activeVersionDurationRef.current === null ||
             activeVersionDurationRef.current <= SHORT_CLIP_ORIGINAL_MAX_SECONDS);
@@ -633,11 +636,13 @@ export function useVideoPlayer({
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
+            previewUrl: previewFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
             originalUrl:
               autoOriginalAllowed && !previewFailed && bunnyOriginalUrl
                 ? currentOriginalUrl()
                 : undefined,
             onSource: (source) => {
+              setIsReviewCopy(source === 'copy');
               setIsLocalPreview(source === 'local');
               setAutoPlaysOriginal(source === 'original');
               if (!source) {
@@ -653,6 +658,7 @@ export function useVideoPlayer({
               stopPreview?.();
               stopPreview = undefined;
               setIsLocalPreview(false);
+              setIsReviewCopy(false);
               setAutoPlaysOriginal(false);
               setVideoDuration(0);
               cachedDuration = 0;
@@ -1032,6 +1038,9 @@ export function useVideoPlayer({
           activeVersionId &&
           localReviewFile(activeVersionId)
         ) {
+          const time = takeUploadTime(activeVersionId);
+          if (time > 0 && !bunnySourceSwitchResumeRef.current)
+            bunnySourceSwitchResumeRef.current = { time, wasPlaying: false };
           waitForStream();
         } else if (sourceMode === 'original' && bunnyOriginalUrl) {
           if (isAutoOriginal || !originalPickedHere) {
@@ -1909,6 +1918,7 @@ export function useVideoPlayer({
     videoDuration,
     durationVersionId: durationMeasurement.versionId,
     isLocalPreview,
+    isReviewCopy,
     setVideoDuration,
     isPlaying,
     isLoopEnabled,

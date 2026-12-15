@@ -1,5 +1,7 @@
 'use client';
 
+import { freezeReview, finishReview, readReview } from '@/lib/client/upload-review';
+import { offerReviewCopy } from '@/lib/client/review-copy';
 import { rememberLocalReview } from '@/lib/client/local-review';
 import { cleanupPendingR2VideoUpload, uploadVideoToR2 } from '@/lib/client/r2-video-upload';
 import type { DirectUploadProvider } from '@/components/video-page/types';
@@ -83,8 +85,9 @@ async function saveUploadedVideo(
   targetVideoId: string | null,
   newFile: Record<string, unknown>,
   version: Record<string, unknown>,
-  localFile?: File
-): Promise<void> {
+  localFile: File,
+  bunny = false
+): Promise<string | undefined> {
   const response = await fetch(
     targetVideoId
       ? `/api/projects/${projectId}/videos/${targetVideoId}/versions`
@@ -92,7 +95,10 @@ async function saveUploadedVideo(
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(targetVideoId ? { ...version, setActive: true } : newFile),
+      body: JSON.stringify({
+        ...(targetVideoId ? { ...version, setActive: true } : newFile),
+        uploadComments: freezeReview(localFile),
+      }),
     }
   );
   const payload = (await response.json().catch(() => null)) as {
@@ -106,7 +112,12 @@ async function saveUploadedVideo(
     );
   }
   const versionId = targetVideoId ? payload?.data?.id : payload?.data?.versions?.[0]?.id;
-  if (versionId && localFile) rememberLocalReview(versionId, localFile);
+  const reviewed = readReview(localFile);
+  if (versionId && bunny) rememberLocalReview(versionId, localFile, reviewed?.time);
+  finishReview(localFile, true);
+  return reviewed?.comments.length || reviewed?.time
+    ? (targetVideoId ?? payload?.data?.id)
+    : undefined;
 }
 
 export async function uploadProjectVideo(
@@ -121,7 +132,7 @@ export async function uploadProjectVideo(
     description?: string | null;
     versionLabel?: string | null;
   } & ProjectVideoUploadProgress
-): Promise<void> {
+): Promise<string | undefined> {
   const {
     provider,
     folderId = null,
@@ -138,6 +149,7 @@ export async function uploadProjectVideo(
 
   const title = titleOverride?.trim() || getDefaultTitleFromFile(file);
   let pendingCleanup: PendingProjectUploadCleanup | null = null;
+  let preview: ReturnType<typeof offerReviewCopy>;
 
   try {
     if (provider === 'r2') {
@@ -174,15 +186,16 @@ export async function uploadProjectVideo(
         objectKey: uploaded.objectKey,
         reservationId: uploaded.reservationId,
       };
-      await saveUploadedVideo(
+      const saved = await saveUploadedVideo(
         projectId,
         targetVideoId,
         { ...shared, folderId, title, description, videoId: uploaded.objectKey },
-        { ...shared, providerVideoId: uploaded.objectKey, versionLabel }
+        { ...shared, providerVideoId: uploaded.objectKey, versionLabel },
+        file
       );
 
       pendingCleanup = null;
-      return;
+      return saved;
     }
 
     onStatus?.('Initializing upload...');
@@ -201,6 +214,7 @@ export async function uploadProjectVideo(
     const initPayload = (await initResponse.json().catch(() => null)) as {
       data?: {
         videoId: string;
+        reviewCopyAvailable?: boolean;
         libraryId: string;
         signature: string;
         expirationTime: number;
@@ -222,6 +236,12 @@ export async function uploadProjectVideo(
     }
 
     const { Upload } = await import('tus-js-client');
+    preview = offerReviewCopy(file, {
+      projectId,
+      videoId,
+      uploadToken,
+      reviewCopyAvailable: initPayload.data.reviewCopyAvailable,
+    });
     await new Promise<void>((resolve, reject) => {
       const upload = new Upload(file, {
         ...BUNNY_TUS_OPTIONS,
@@ -245,15 +265,21 @@ export async function uploadProjectVideo(
           onStatus?.(`Uploading... ${percentage}%`);
         },
         onSuccess: () => {
-          onTusUploadReady?.({ abort: () => undefined });
+          onTusUploadReady?.({ abort: () => preview?.cancel() });
           resolve();
         },
       });
 
       pinToCreatedUpload(upload);
-      onTusUploadReady?.(upload);
+      onTusUploadReady?.({
+        abort: (terminate) => {
+          preview?.cancel();
+          return upload.abort(terminate);
+        },
+      });
       upload.start();
     });
+    await preview?.finish();
 
     if (isCancelled?.()) {
       throw new Error('Upload cancelled');
@@ -268,16 +294,20 @@ export async function uploadProjectVideo(
       duration: null,
       uploadToken,
     };
-    await saveUploadedVideo(
+    const saved = await saveUploadedVideo(
       projectId,
       targetVideoId,
       { ...shared, folderId, title, description, videoId },
       { ...shared, providerVideoId: videoId, versionLabel },
-      file
+      file,
+      true
     );
 
     pendingCleanup = null;
+    return saved;
   } catch (error) {
+    finishReview(file, false);
+    preview?.cancel();
     if (pendingCleanup) {
       await cleanupPendingProjectUpload(projectId, pendingCleanup);
     }

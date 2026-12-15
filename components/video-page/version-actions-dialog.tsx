@@ -224,7 +224,7 @@ export const VersionActionsDialog = memo(function VersionActionsDialog({
           </div>
 
           {isCreatingVersion && newVersionMode === 'file' && mediaType !== 'IMAGE' && (
-            <LocalUploadPreview file={newVersionFile} />
+            <LocalUploadPreview file={newVersionFile} progress={newVersionUploadProgress} />
           )}
           {newVersionUploadStatus && (
             <div className="space-y-2">

@@ -17,9 +17,9 @@ export interface WhatsNewEntry {
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
     date: '2026-12-15',
-    title: 'Start reviewing during processing',
+    title: 'Review while you upload',
     description:
-      'Watch supported files as they upload. Stay in the same tab to keep watching locally until the stream takes over at your playhead.',
+      'Play supported videos from your device and leave timed comments while uploading. For files over 7 GB, you can create a 720p preview for others and turn the prompt off in Settings.',
   },
   {
     date: '2026-10-29',

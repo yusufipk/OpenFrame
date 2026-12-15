@@ -68,19 +68,23 @@ test('a video file is uploaded to object storage and a second version is added',
     await expect
       .poll(() => preview.evaluate((el) => (el as HTMLVideoElement).currentTime))
       .toBeGreaterThan(0);
+    const review = page.getByRole('dialog', { name: 'sample.mp4' });
+    await expect(review.getByText(/^Uploading/)).toBeVisible();
+    await expect(review.getByRole('button', { name: 'Create & upload' })).toHaveCount(0);
+    await review.getByLabel('Upload comment').fill('Trim the opening shot');
+    await review.getByRole('button', { name: 'Add comment' }).click();
+    await expect(review.getByText('Trim the opening shot')).toBeVisible();
   } finally {
     release();
   }
 
-  // Back on the project page with the video listed. A failed presign or a
-  // rejected PUT would leave us on the form with an error instead.
-  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}$`), { timeout: 90_000 });
-  const videoHeading = page.getByRole('heading', { name: title, level: 3 });
-  await expect(videoHeading).toBeVisible();
+  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/(?!new$)[^/]+$`), {
+    timeout: 90000,
+  });
+  await page.reload();
+  await expect(page.getByText('Trim the opening shot').first()).toBeVisible();
 
   // --- second version ------------------------------------------------------
-  await videoHeading.click();
-  await expect(page).toHaveURL(new RegExp(`/projects/${project.id}/videos/[^/]+$`));
 
   // One version so far, so there is nothing to compare against yet.
   await expect(page.getByText('v1', { exact: true })).toBeVisible();

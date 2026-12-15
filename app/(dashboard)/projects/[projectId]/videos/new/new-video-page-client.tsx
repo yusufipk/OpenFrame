@@ -349,7 +349,7 @@ export default function NewVideoPageClient({
       return;
     }
 
-    await uploadProjectVideo(projectId, file, {
+    const reviewedId = await uploadProjectVideo(projectId, file, {
       folderId,
       provider: directUploadProvider,
       title,
@@ -370,6 +370,7 @@ export default function NewVideoPageClient({
 
     pendingUploadRef.current = null;
     activeTusUploadRef.current = null;
+    return reviewedId;
   };
 
   const uploadMultipleFiles = async (files: File[]) => {
@@ -506,8 +507,10 @@ export default function NewVideoPageClient({
       }
 
       if (selectedFiles.length === 1) {
-        await uploadSingleFileWithForm(selectedFiles[0]);
-        router.push(`/projects/${projectId}`);
+        const reviewedId = await uploadSingleFileWithForm(selectedFiles[0]);
+        router.push(
+          reviewedId ? `/projects/${projectId}/videos/${reviewedId}` : `/projects/${projectId}`
+        );
         return;
       }
 
@@ -814,7 +817,7 @@ export default function NewVideoPageClient({
             )}
 
             {uploadingFile && !isImageFile(uploadingFile) && (
-              <LocalUploadPreview file={uploadingFile} />
+              <LocalUploadPreview file={uploadingFile} progress={uploadProgress} />
             )}
             {uploadStatus && (
               <div className="space-y-2">

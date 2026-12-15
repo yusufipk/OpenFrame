@@ -1,3 +1,4 @@
+import { reviewCopyUrl } from '@/lib/bunny-review-copy';
 import { waitForBunny, webhookConfig } from '@/lib/bunny-ready';
 import { NextRequest } from 'next/server';
 import { getSession, withApiToken } from '@/lib/api-tokens';
@@ -30,6 +31,8 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const version = await db.videoVersion.findUnique({
       where: { id: versionId },
       select: {
+        sizeBytes: true,
+        createdAt: true,
         providerId: true,
         videoId: true,
         video: { select: { id: true, projectId: true } },
@@ -71,7 +74,8 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const signed = signBunnyVideoDirectory(version.videoId);
     if (!signed) return apiErrors.notFound('Playback');
 
-    return withCacheControl(successResponse(signed), 'private, no-store');
+    const previewUrl = await reviewCopyUrl(version);
+    return withCacheControl(successResponse({ ...signed, previewUrl }), 'private, no-store');
   } catch (error) {
     logError('Error issuing playback URL:', error);
     return apiErrors.internalError('Failed to issue playback URL');

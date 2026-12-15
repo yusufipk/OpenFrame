@@ -11,7 +11,7 @@ import {
   Globe,
   CreditCard,
   HardDrive,
-  Trash2,
+  SlidersHorizontal,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -204,6 +204,7 @@ export default function SettingsPage({ billingOnly = false }: { billingOnly?: bo
   const [storageLoading, setStorageLoading] = useState(true);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [requireDeleteNameConfirmation, setRequireDeleteNameConfirmation] = useState(true);
+  const [askForReviewCopy, setAskForReviewCopy] = useState(true);
   const [savingPreference, setSavingPreference] = useState(false);
   // Stays false if the preference could not be read, so the toggle never saves a guessed value.
   const [preferenceLoaded, setPreferenceLoaded] = useState(false);
@@ -248,6 +249,7 @@ export default function SettingsPage({ billingOnly = false }: { billingOnly?: bo
         if (preferencesRes.ok) {
           const data = await preferencesRes.json();
           setRequireDeleteNameConfirmation(data.data.requireProjectDeleteNameConfirmation);
+          setAskForReviewCopy(data.data.askForReviewCopy ?? true);
           setPreferenceLoaded(true);
         }
       } catch {
@@ -294,30 +296,36 @@ export default function SettingsPage({ billingOnly = false }: { billingOnly?: bo
   }, [settings, telegramChatId, showMessage]);
 
   // Saved on toggle, apart from the notification form and its Save button.
-  const handleToggleDeleteNameConfirmation = useCallback(async () => {
-    const next = !requireDeleteNameConfirmation;
+  const togglePreference = async (
+    key: 'askForReviewCopy' | 'requireProjectDeleteNameConfirmation'
+  ) => {
+    const [current, setCurrent] =
+      key === 'askForReviewCopy'
+        ? ([askForReviewCopy, setAskForReviewCopy] as const)
+        : ([requireDeleteNameConfirmation, setRequireDeleteNameConfirmation] as const);
+    const next = !current;
     setSavingPreference(true);
-    setRequireDeleteNameConfirmation(next);
+    setCurrent(next);
     try {
       const res = await fetch('/api/settings/preferences', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ requireProjectDeleteNameConfirmation: next }),
+        body: JSON.stringify({ [key]: next }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setRequireDeleteNameConfirmation(!next);
+        setCurrent(current);
         showMessage('error', data.error || 'Failed to save preference');
         return;
       }
       showMessage('success', 'Preference saved');
     } catch {
-      setRequireDeleteNameConfirmation(!next);
+      setCurrent(current);
       showMessage('error', 'Failed to save preference');
     } finally {
       setSavingPreference(false);
     }
-  }, [requireDeleteNameConfirmation, showMessage]);
+  };
 
   const handleTest = useCallback(
     async (channel: 'telegram' | 'email') => {
@@ -863,19 +871,24 @@ export default function SettingsPage({ billingOnly = false }: { billingOnly?: bo
 
       {!billingOnly && (
         <>
-          {/* Project deletion */}
+          {/* Account preferences */}
           <Card className="mb-6">
             <CardHeader>
               <CardTitle className="flex items-center gap-2">
-                <Trash2 className="h-5 w-5" />
-                Project Deletion
+                <SlidersHorizontal className="h-5 w-5" />
+                Preferences
               </CardTitle>
-              <CardDescription>Saved as soon as you change it</CardDescription>
             </CardHeader>
-            <CardContent>
+            <CardContent className="space-y-3">
+              <ToggleButton
+                enabled={askForReviewCopy}
+                onToggle={() => togglePreference('askForReviewCopy')}
+                disabled={savingPreference || !preferenceLoaded}
+                label="Ask about 720p previews for large uploads"
+              />
               <ToggleButton
                 enabled={requireDeleteNameConfirmation}
-                onToggle={handleToggleDeleteNameConfirmation}
+                onToggle={() => togglePreference('requireProjectDeleteNameConfirmation')}
                 disabled={savingPreference || !preferenceLoaded}
                 label="Type the project name to delete"
                 description="When off, deleting a project asks for a simple confirmation instead"

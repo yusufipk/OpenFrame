@@ -48,13 +48,14 @@ describe('review preview', () => {
     vi.clearAllMocks();
   });
 
-  function open(versionId: string, originalUrl?: string) {
+  function open(versionId: string, originalUrl?: string, previewUrl?: string) {
     const video = document.createElement('video');
     video.load = vi.fn();
     stop = startReviewPreview({
       video,
       versionId,
       originalUrl,
+      previewUrl,
       playlist: () => manifest,
       refresh: vi.fn(),
       onSource,
@@ -63,6 +64,26 @@ describe('review preview', () => {
     return video;
   }
 
+  const copy = 'https://test.example/preview.mp4';
+  const source = 'https://test.example/original';
+  it('uses the local file first and opens the smaller copy if the browser rejects the upload', () => {
+    rememberLocalReview('v1', file);
+    const video = open('v1', source, copy);
+    expect(video.src).toBe('blob:' + window.location.origin + '/local');
+    video.dispatchEvent(new Event('error'));
+    expect(video.src).toBe(copy);
+    expect(onSource).toHaveBeenLastCalledWith('copy');
+    video.dispatchEvent(new Event('error'));
+    expect(video.getAttribute('src')).toBeNull();
+    expect(revoke).toHaveBeenCalledOnce();
+  });
+  it.each([true, false])('only falls back to the original with download access %s', (allowed) => {
+    const video = open('v2', allowed ? source : undefined, copy);
+    expect(video.src).toBe(copy);
+    video.dispatchEvent(new Event('error'));
+    expect(video.getAttribute('src')).toBe(allowed ? source : null);
+    expect(revoke).not.toHaveBeenCalled();
+  });
   it('only exposes video blobs with a type selected from a known extension', () => {
     const create = vi.spyOn(URL, 'createObjectURL');
     expect(localVideoUrl(new File(['abc'], 'page.html', { type: 'video/mp4' }))).toBeUndefined();

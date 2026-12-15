@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createBunnyUploadToken } from '@/lib/bunny-upload-token';
 import { db } from '@/lib/db';
 import { POST as addVideo } from '@/app/api/projects/[projectId]/videos/route';
 import { POST as addVersion } from '@/app/api/projects/[projectId]/videos/[videoId]/versions/route';
@@ -53,6 +54,71 @@ function newVideoRequest(projectId: string, headers?: Record<string, string>) {
 }
 
 describe('version uploader', () => {
+  it('writes only the uploading editor’s timed text with the new video and version', async () => {
+    vi.stubEnv('BUNNY_UPLOAD_TOKEN_SECRET', 'test-secret');
+    const { workspace, project, owner } = await seedProject();
+    const editor = await addEditor(workspace.id);
+    signedInAs(editor);
+    const projectId = project.id;
+    const body = (id: string, targetVideoId?: string) => ({
+      title: 'Sample',
+      videoUrl: 'https://iframe.mediadelivery.net/embed/42/' + id,
+      videoId: id,
+      providerVideoId: id,
+      providerId: 'bunny',
+      uploadToken: createBunnyUploadToken({
+        projectId,
+        userId: editor.id,
+        videoId: id,
+        targetVideoId,
+      }),
+      uploadComments: [
+        { content: 'Trim ' + id, timestamp: 12.25, authorId: owner.id, voiceUrl: 'unexpected' },
+      ],
+    });
+    const path = '/api/projects/' + projectId + '/videos';
+    const invalid = await callRoute(
+      addVideo,
+      apiRequest(path, {
+        body: { ...body('clip-first'), uploadComments: [{ content: 'abc', timestamp: -1 }] },
+      }),
+      { projectId }
+    );
+    expect(invalid.status).toBe(400);
+    expect(await db.video.count()).toBe(0);
+    const first = await callRoute(addVideo, apiRequest(path, { body: body('clip-first') }), {
+      projectId,
+    });
+    expect(first.status).toBe(201);
+    const { id: videoId, versions } = await readData(first);
+    const second = await callRoute(
+      addVersion,
+      apiRequest(path + '/' + videoId + '/versions', { body: body('clip-second', videoId) }),
+      { projectId, videoId }
+    );
+    expect(second.status).toBe(201);
+    expect(
+      await db.comment.findMany({
+        orderBy: { content: 'asc' },
+        select: { authorId: true, timestamp: true, versionId: true, content: true, voiceUrl: true },
+      })
+    ).toEqual([
+      {
+        authorId: editor.id,
+        timestamp: 12.25,
+        content: 'Trim clip-first',
+        versionId: versions[0].id,
+        voiceUrl: null,
+      },
+      {
+        authorId: editor.id,
+        timestamp: 12.25,
+        content: 'Trim clip-second',
+        versionId: (await readData(second)).id,
+        voiceUrl: null,
+      },
+    ]);
+  });
   it('records the team member who adds a video, and keeps the event on the owner', async () => {
     const { owner, workspace, project } = await seedProject();
     const editor = await addEditor(workspace.id);
@@ -153,6 +219,21 @@ describe('version uploader', () => {
     });
     signedOut();
 
+    const refused = await callRoute(
+      addVideo,
+      apiRequest('/api/projects/' + project.id + '/videos', {
+        headers: { authorization: 'Bearer ' + token },
+        body: {
+          title: 'Clip',
+          videoUrl: YOUTUBE_URL,
+          providerId: 'bunny',
+          uploadComments: [{ content: 'forbidden', timestamp: 1 }],
+        },
+      }),
+      { projectId: project.id }
+    );
+    expect(refused.status).toBe(403);
+    expect(await db.comment.count()).toBe(0);
     const response = await callRoute(
       addVideo,
       newVideoRequest(project.id, { authorization: `Bearer ${token}` }),

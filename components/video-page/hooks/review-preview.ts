@@ -37,6 +37,7 @@ export function startReviewPreview({
   playlist,
   refresh,
   originalUrl,
+  previewUrl,
   onSource,
   onReady,
 }: {
@@ -47,13 +48,14 @@ export function startReviewPreview({
   playlist: () => string;
   refresh: () => void;
   originalUrl?: string;
-  onSource: (source: 'local' | 'original' | null) => void;
+  previewUrl?: string;
+  onSource: (source: 'local' | 'original' | 'copy' | null) => void;
   onReady: () => void;
 }) {
   const file = localReviewFile(versionId);
   const blob = file && localVideoUrl(file);
-  let url = file ? blob : originalUrl;
-  if (file && !url) forgetLocalReview(versionId);
+  let url = keepOriginal ? originalUrl : (blob ?? previewUrl ?? (file ? undefined : originalUrl));
+  if (file && !blob) forgetLocalReview(versionId);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
   let checking = false;
@@ -62,16 +64,22 @@ export function startReviewPreview({
   const { signal } = controller;
 
   function release() {
-    if (url && blob) URL.revokeObjectURL(blob);
+    if (url && url === blob) URL.revokeObjectURL(url);
     url = undefined;
   }
 
   function failed() {
     if (!url) return;
-    if (blob) forgetLocalReview(versionId);
+    const local = url === blob;
+    const next = local ? previewUrl : url === previewUrl && !file ? originalUrl : undefined;
+    if (local) forgetLocalReview(versionId);
     onSource(null);
     release();
-    video.removeAttribute('src');
+    if (next) {
+      url = next;
+      onSource(next === previewUrl ? 'copy' : 'original');
+      video.src = next;
+    } else video.removeAttribute('src');
     video.load();
   }
 
@@ -121,7 +129,7 @@ export function startReviewPreview({
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
   if (url) {
-    onSource(blob ? 'local' : 'original');
+    onSource(url === blob ? 'local' : url === previewUrl ? 'copy' : 'original');
     if (!keepOriginal || blob) {
       video.src = url;
       video.load();

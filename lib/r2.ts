@@ -284,6 +284,20 @@ export async function ensureR2UploadCors(extraOrigins: string[] = []): Promise<s
   return allowedOrigins;
 }
 
+export async function signReviewCopy(key: string, seconds: number) {
+  if (!key.startsWith('videos/review-previews/')) throw new Error('Invalid preview key');
+  return getSignedUrl(
+    getOrCreateR2PresignClient(),
+    new GetObjectCommand({
+      Bucket: R2_BUCKET_NAME,
+      Key: key,
+      ResponseContentType: 'video/mp4',
+      ResponseCacheControl: 'private, no-store',
+    }),
+    { expiresIn: seconds }
+  );
+}
+
 export async function createPresignedVideoPutUrl(
   key: string,
   contentType: string,
@@ -517,7 +531,10 @@ export async function createPresignedImagePutUrl(
   });
 }
 
-export async function headVideoObject(key: string): Promise<{
+export async function headVideoObject(
+  key: string,
+  signal?: AbortSignal
+): Promise<{
   contentLength: bigint;
   contentType: string | undefined;
 } | null> {
@@ -530,7 +547,8 @@ export async function headVideoObject(key: string): Promise<{
       new HeadObjectCommand({
         Bucket: R2_BUCKET_NAME,
         Key: key,
-      })
+      }),
+      { abortSignal: signal }
     );
 
     const contentLength =

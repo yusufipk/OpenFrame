@@ -1,4 +1,5 @@
-import { getSession, withApiToken } from '@/lib/api-tokens';
+import { parseUploadComments } from '@/lib/upload-comments';
+import { apiTokenScopeRefusal, getSession, withApiToken } from '@/lib/api-tokens';
 import { visibleVideoWhere, checkFolderAccess } from '@/lib/content-access';
 import { contentId, contentTransaction, ContentError } from '@/lib/content-mutations';
 import { NextRequest } from 'next/server';
@@ -172,6 +173,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     const normalizedVideoId = typeof videoId === 'string' ? videoId.trim() : '';
     const normalizedUploadToken = typeof uploadToken === 'string' ? uploadToken.trim() : '';
 
+    if (body.uploadComments !== undefined) {
+      const refusal = apiTokenScopeRefusal('comments:write');
+      if (refusal) return refusal;
+      if (normalizedProviderId !== 'bunny' && normalizedProviderId !== 'r2')
+        return apiErrors.badRequest('Upload comments require a direct video upload');
+    }
+    const initialComments = parseUploadComments(body.uploadComments, session.user.id);
+    if (!initialComments) return apiErrors.badRequest('Invalid upload comments');
+
     let versionSizeBytes = BigInt(0);
     let bunnyReservation: string | null = null;
     let finalizedR2Session: {
@@ -328,6 +338,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
               isActive: true,
               // The caller, or the owner of the API token the request came in on.
               uploadedById: session.user.id,
+              ...initialComments,
             },
           },
         },

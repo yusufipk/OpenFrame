@@ -787,6 +787,7 @@ export function VideoDragDropUploader({
                   {uploadStatus || 'Uploading...'}
                 </p>
                 <LocalUploadPreview
+                  progress={uploadProgress}
                   file={
                     queue.find((item) => item.status === 'uploading' && !isImageFile(item.file))
                       ?.file

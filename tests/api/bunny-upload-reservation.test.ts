@@ -74,6 +74,23 @@ async function initUpload(projectId: string, sizeBytes: bigint) {
 }
 
 describe('POST /api/projects/[projectId]/videos/bunny-init', () => {
+  it('offers a preview above 7 GB only while the uploader wants prompts', async () => {
+    vi.stubEnv('R2_ACCESS_KEY_ID', 'test');
+    vi.stubEnv('R2_SECRET_ACCESS_KEY', 'test');
+    vi.stubEnv('R2_BUCKET_NAME', 'test');
+    vi.stubEnv('R2_ENDPOINT', 'https://storage.test');
+    const { owner, project } = await seedProject({ ownerUser: await createSubscribedUser() });
+    signedInAs(owner);
+    const available = async (size: number) => {
+      const result = await initUpload(project.id, BigInt(size));
+      expect(result.status).toBe(200);
+      return (await readData(result)).reviewCopyAvailable;
+    };
+    expect(await available(7000000000)).toBeUndefined();
+    expect(await available(7000000001)).toBe(true);
+    await db.user.update({ where: { id: owner.id }, data: { askForReviewCopy: false } });
+    expect(await available(8000000000)).toBeUndefined();
+  });
   it('refuses an init that does not say how big the upload is', async () => {
     const scenario = await seedProject();
     signedInAs(scenario.owner);

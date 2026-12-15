@@ -6,7 +6,10 @@ import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response
 import { isTrustedSameOriginRequest } from '@/lib/request-origin';
 import { logError } from '@/lib/logger';
 
-const preferenceSelect = { requireProjectDeleteNameConfirmation: true } as const;
+const preferenceSelect = {
+  requireProjectDeleteNameConfirmation: true,
+  askForReviewCopy: true,
+} as const;
 
 // GET /api/settings/preferences: the signed-in user's own UI preferences
 export async function GET() {
@@ -47,15 +50,18 @@ export async function PATCH(request: NextRequest) {
     }
 
     const body = await request.json().catch(() => null);
-    const value = (body as { requireProjectDeleteNameConfirmation?: unknown } | null)
-      ?.requireProjectDeleteNameConfirmation;
-    if (typeof value !== 'boolean') {
-      return apiErrors.badRequest('requireProjectDeleteNameConfirmation must be a boolean');
+    const data: Partial<Record<keyof typeof preferenceSelect, boolean>> = {};
+    for (const key of Object.keys(preferenceSelect) as (keyof typeof preferenceSelect)[]) {
+      const value = body?.[key];
+      if (value === undefined) continue;
+      if (typeof value !== 'boolean') return apiErrors.badRequest(key + ' must be a boolean');
+      data[key] = value;
     }
+    if (!Object.keys(data).length) return apiErrors.badRequest('Missing preference');
 
     const user = await db.user.update({
       where: { id: session.user.id },
-      data: { requireProjectDeleteNameConfirmation: value },
+      data,
       select: preferenceSelect,
     });
 

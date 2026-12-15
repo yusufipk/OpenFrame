@@ -19,12 +19,13 @@ export type BunnyPlaybackSource = {
   failed: boolean;
   /** Most recent signed base (initial or refreshed). */
   getLatestBaseUrl: () => string | null;
+  getPreviewUrl?: () => string | undefined;
   /** Fetches a new grant unless an attempt was made within the last minute. */
   refresh: () => Promise<string | null>;
 };
 
 // `expiresAtMs` is on this browser's clock, not the server's: see fetchGrant.
-type Grant = { baseUrl: string; expiresAtMs: number | null };
+type Grant = { previewUrl?: string; baseUrl: string; expiresAtMs: number | null };
 
 // Ask for a new grant this long before the current one expires. Grants live for
 // six hours or more, so this leaves plenty of room for a slow network.
@@ -39,18 +40,27 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
   const response = await fetch(endpoint, { cache: 'no-store' });
   if (!response.ok) return null;
   const body: unknown = await response.json().catch(() => null);
-  const data = (body as { data?: { baseUrl?: unknown; expiresAt?: unknown } } | null)?.data;
+  const data = (
+    body as { data?: { previewUrl?: unknown; baseUrl?: unknown; expiresAt?: unknown } } | null
+  )?.data;
   if (!data || typeof data.baseUrl !== 'string' || !data.baseUrl.startsWith('https://')) {
     return null;
   }
-  if (typeof data.expiresAt !== 'number') return { baseUrl: data.baseUrl, expiresAtMs: null };
+  const previewUrl =
+    typeof data.previewUrl === 'string' &&
+    (data.previewUrl.startsWith('https://') ||
+      (window.location.protocol === 'http:' && data.previewUrl.startsWith('http://')))
+      ? data.previewUrl
+      : undefined;
+  if (typeof data.expiresAt !== 'number')
+    return { baseUrl: data.baseUrl, expiresAtMs: null, previewUrl };
   // The server's expiry is on the server's clock. Measure the remaining lifetime
   // against the server's Date header and add it to the local clock, so a browser
   // whose clock is hours off still refreshes on time instead of once a minute.
   const serverNowMs = Date.parse(response.headers.get('date') ?? '');
   const remainingMs =
     data.expiresAt * 1000 - (Number.isFinite(serverNowMs) ? serverNowMs : Date.now());
-  return { baseUrl: data.baseUrl, expiresAtMs: Date.now() + remainingMs };
+  return { baseUrl: data.baseUrl, expiresAtMs: Date.now() + remainingMs, previewUrl };
 }
 
 export function useBunnyPlaybackSource(endpoint: string | null): BunnyPlaybackSource {
@@ -166,6 +176,7 @@ export function useBunnyPlaybackSource(endpoint: string | null): BunnyPlaybackSo
       baseUrl: current?.baseUrl ?? null,
       failed: current !== null && current.baseUrl === null,
       getLatestBaseUrl,
+      getPreviewUrl: () => latestRef.current?.previewUrl,
       refresh,
     }),
     [current, getLatestBaseUrl, refresh]

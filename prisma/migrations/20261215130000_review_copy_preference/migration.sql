@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "askForReviewCopy" BOOLEAN NOT NULL DEFAULT true;
