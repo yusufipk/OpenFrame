@@ -931,6 +931,9 @@ export function useVideoPlayer({
 
             hls.on(Hls.Events.ERROR, (_, data) => {
               if (destroyed || hlsInstance !== hls) return;
+              // hls.js can release a manual quality lock to recover a failed level.
+              // Keep the stored preference for the next video.
+              if (!data.fatal && hls.autoLevelEnabled) setSelectedQualityLevel(-1);
               const responseCode = data.response?.code;
               if (isPendingBunnyStream(data, videoEl)) {
                 // A 403 here is either a video still encoding or a grant that expired

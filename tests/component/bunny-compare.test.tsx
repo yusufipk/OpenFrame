@@ -1,3 +1,4 @@
+import Hls from 'hls.js';
 import { act, render } from '@testing-library/react';
 import { it, expect, vi, onTestFinished } from 'vitest';
 import CompareVersionsPageClient from '@/app/(dashboard)/projects/[projectId]/videos/[videoId]/compare/compare-versions-page-client';
@@ -7,7 +8,7 @@ vi.mock('next/navigation', () => {
   return { useSearchParams: () => params };
 });
 
-it('refreshes only the failed native comparison panel and retries with its new grant', async () => {
+async function renderComparison() {
   vi.useFakeTimers();
   vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('probably');
   vi.spyOn(HTMLMediaElement.prototype, 'load').mockImplementation(() => {});
@@ -44,7 +45,26 @@ it('refreshes only the failed native comparison panel and retries with its new g
   await act(async () => {
     await vi.advanceTimersByTimeAsync(0);
   });
-  const [first, second] = container.querySelectorAll('video');
+  return container.querySelectorAll('video');
+}
+
+it('uses hls.js on Chromium when both players are supported', async () => {
+  vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
+  vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Chrome/140.0');
+  const attach = vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
+  const [first, second] = await renderComparison();
+  expect(attach).toHaveBeenCalledWith(first);
+  expect(attach).toHaveBeenCalledWith(second);
+  expect(first.getAttribute('src')).toBeNull();
+  expect(second.getAttribute('src')).toBeNull();
+});
+
+it('keeps native Safari playback and refreshes only the failed comparison panel', async () => {
+  vi.spyOn(Hls, 'isSupported').mockReturnValue(true);
+  vi.spyOn(window.navigator, 'userAgent', 'get').mockReturnValue('Version/18.0 Safari/605.1.15');
+  const attach = vi.spyOn(Hls.prototype, 'attachMedia').mockImplementation(() => {});
+  const [first, second] = await renderComparison();
+  expect(attach).not.toHaveBeenCalled();
   expect(first.src).toBe('https://cdn.test/first-1/playlist.m3u8');
   await act(async () => {
     await vi.advanceTimersByTimeAsync(61000);

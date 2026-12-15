@@ -416,6 +416,9 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
 
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (destroyed) return;
+          // hls.js can release a manual quality lock to recover a failed level.
+          // Keep the stored preference for the next video.
+          if (!data.fatal && hls.autoLevelEnabled) setSelectedQualityLevel(-1);
           const responseCode = data.response?.code;
           if (isPendingBunnyStream(data, videoEl)) {
             // Either still encoding or a grant that expired before playback started;
