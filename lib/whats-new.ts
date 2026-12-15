@@ -17,6 +17,12 @@ export interface WhatsNewEntry {
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
     date: '2026-12-15',
+    title: 'Choose a thumbnail for your review link',
+    description:
+      'Review links use the video thumbnail when available. Upload your own image in Share for Review, or add a password to hide the preview.',
+  },
+  {
+    date: '2026-12-15',
     title: 'Review while you upload',
     description:
       'Use the full player and timeline to review a local video while it uploads. Your comments follow you into the saved video. You can also make a 720p preview for sharing.',

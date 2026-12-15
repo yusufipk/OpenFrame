@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import ShortSharePage from '@/app/s/[token]/page';
+import ShortSharePage, { generateMetadata } from '@/app/s/[token]/page';
 import { ShareLinkBootstrap } from '@/components/share-link-bootstrap';
 import { db } from '@/lib/db';
 import { createExpiredUser, createShareLink, seedVersion } from '../factories';
@@ -9,6 +9,22 @@ function openShortLink(token: string) {
 }
 
 describe('short video share page', () => {
+  it('uses the shared video instead of the site artwork for social cards', async () => {
+    const { project, video, version } = await seedVersion({ providerId: 'r2' });
+    const link = await createShareLink({ projectId: project.id, videoId: video.id });
+    await db.videoVersion.update({
+      where: { id: version.id },
+      data: { thumbnailUrl: '/api/upload/image/12345678-1234-1234-1234-123456789abc.jpg' },
+    });
+    const metadata = await generateMetadata({ params: Promise.resolve({ token: link.token }) });
+    expect(metadata.openGraph?.title).toBe(video.title);
+    expect(metadata.openGraph?.images).toEqual([
+      expect.stringMatching(/^https?:\/\/[^/]+\/share-preview\//),
+    ]);
+    expect(metadata.twitter?.images).toEqual(metadata.openGraph?.images);
+    expect(JSON.stringify(metadata)).not.toContain(link.token);
+  });
+
   it.each(['VIEW', 'COMMENT'] as const)(
     'resolves a %s video token to the existing share bootstrap',
     async (permission) => {
