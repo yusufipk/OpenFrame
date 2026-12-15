@@ -114,7 +114,6 @@ interface VideoPageContentProps {
   upload?: {
     video: VideoData;
     file: File;
-    copy?: File;
     saving: boolean;
   };
   mode: VideoPageMode;
@@ -459,7 +458,6 @@ export function VideoPageContent({
     videoDuration,
     durationVersionId,
     isLocalPreview,
-    isReviewCopy,
     isPlaying,
     isLoopEnabled,
     isMuted,
@@ -492,7 +490,6 @@ export function VideoPageContent({
   } = useVideoPlayer({
     reviewOwner: mode === 'dashboard' ? currentUserId : null,
     uploadFile: upload?.file,
-    uploadCopy: upload?.copy,
     videoId,
     activeVersion,
     activeVersionId,
@@ -662,11 +659,10 @@ export function VideoPageContent({
 
   const selectedQualityLabel = useMemo(() => {
     if (isLocalPreview) return 'Local';
-    if (isReviewCopy) return '720p preview';
     if (selectedQualityLevel === -2) return 'Original';
     if (selectedQualityLevel === -1) return autoPlaysOriginal ? 'Auto (Original)' : 'Auto';
     return qualityOptions.find((option) => option.level === selectedQualityLevel)?.label ?? 'Auto';
-  }, [autoPlaysOriginal, isLocalPreview, isReviewCopy, qualityOptions, selectedQualityLevel]);
+  }, [autoPlaysOriginal, isLocalPreview, qualityOptions, selectedQualityLevel]);
 
   useEffect(() => {
     if (!activeVersionId || mode !== 'dashboard') return;

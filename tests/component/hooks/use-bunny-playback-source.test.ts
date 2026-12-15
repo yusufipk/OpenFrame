@@ -59,23 +59,6 @@ beforeEach(() => {
   vi.stubGlobal('fetch', fetchMock);
 });
 
-it('keeps the pending flag until a refresh exposes a late signed copy', async () => {
-  const baseUrl = 'https://cdn.test/cut/';
-  fetchMock
-    .mockResolvedValueOnce(Response.json({ data: { baseUrl, previewPending: true } }))
-    .mockResolvedValueOnce(
-      Response.json({ data: { baseUrl, previewUrl: 'https://storage.test/copy' } })
-    );
-  const { result } = renderHook(() => useBunnyPlaybackSource(ENDPOINT_A));
-  await flush();
-  expect(result.current.mayHaveCopy?.()).toBe(true);
-  expect(result.current.getPreviewUrl?.()).toBeUndefined();
-  await act(async () => {
-    await vi.advanceTimersByTimeAsync(60001);
-    await result.current.refresh();
-  });
-  expect(result.current.getPreviewUrl?.()).toBe('https://storage.test/copy');
-});
 afterEach(() => {
   vi.useRealTimers();
   vi.unstubAllGlobals();

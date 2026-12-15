@@ -141,7 +141,7 @@ describe('version uploader', () => {
     });
     expect(first.status).toBe(201);
     const { id: videoId, versions } = await readData(first);
-    expect(versions[0].reviewCopyRequested).toBe(true);
+    expect(versions[0]).not.toHaveProperty('reviewCopyRequested');
     expect(notifyProjectTeam).toHaveBeenCalledWith(
       { projectId, videoId },
       editor.id,
@@ -153,10 +153,8 @@ describe('version uploader', () => {
       { projectId, videoId }
     );
     expect(second.status).toBe(201);
-    expect(
-      (await db.videoVersion.findFirstOrThrow({ where: { videoId: 'clip-second' } }))
-        .reviewCopyRequested
-    ).toBe(true);
+    const secondVersion = await readData(second);
+    expect(secondVersion).not.toHaveProperty('reviewCopyRequested');
     expect(
       await db.comment.findMany({
         orderBy: { content: 'asc' },
@@ -189,7 +187,7 @@ describe('version uploader', () => {
         annotationData: JSON.stringify(strokes),
         tagId: tag.id,
         content: 'Trim clip-second',
-        versionId: (await readData(second)).id,
+        versionId: secondVersion.id,
         voiceUrl: null,
       },
     ]);

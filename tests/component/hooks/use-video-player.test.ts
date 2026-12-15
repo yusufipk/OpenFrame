@@ -324,8 +324,6 @@ describe('local Bunny upload handoff', () => {
         bunnySource: {
           getLatestBaseUrl: () => 'https://example.org/v/',
           refresh: vi.fn(),
-          getPreviewUrl: () => undefined,
-          mayHaveCopy: () => false,
         },
       },
       false
@@ -358,57 +356,6 @@ describe('local Bunny upload handoff', () => {
       false
     );
     expect(localReviewFile('ver1', 'user1')).toBeUndefined();
-  });
-
-  it('keeps the playhead across a late copy and restores just the working original after the copy fails', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn(async () => new Response('', { status: 404 }))
-    );
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
-    let copy: string | undefined;
-    const refresh = vi.fn(async () => {
-      copy = 'https://storage.test/preview.mp4';
-      return 'https://example.org/v/';
-    });
-    const { video, result } = renderPlayer(
-      {
-        autoOriginalAllowed: true,
-        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
-        activeProviderId: 'bunny',
-        embedUrl: 'https://example.org/v/playlist.m3u8',
-        bunnySource: {
-          getLatestBaseUrl: () => 'https://example.org/v/',
-          mayHaveCopy: () => true,
-          getPreviewUrl: () => copy,
-          refresh,
-        },
-      },
-      false
-    );
-    video.readyState = 0;
-    act(() => video.fire('error'));
-    video.readyState = 2;
-    act(() => video.fire('loadedmetadata'));
-    video.currentTime = 38;
-    expect(video.src).toContain('/original');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60000);
-    });
-    expect(video.src).toBe(copy);
-    video.currentTime = 0;
-    act(() => video.fire('loadedmetadata'));
-    expect(video.currentTime).toBe(38);
-    expect(result.current.isReviewCopy).toBe(true);
-    act(() => video.fire('error'));
-    expect(video.src).toContain('/original');
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(65000);
-    });
-    expect(refresh).toHaveBeenCalledOnce();
-    expect(video.src).toContain('/original');
   });
 
   it('keeps an unknown long original attached until a rendition is available', async () => {

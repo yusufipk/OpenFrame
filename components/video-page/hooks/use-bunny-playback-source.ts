@@ -19,16 +19,12 @@ export type BunnyPlaybackSource = {
   failed: boolean;
   /** Most recent signed base (initial or refreshed). */
   getLatestBaseUrl: () => string | null;
-  mayHaveCopy?: () => boolean;
-  getPreviewUrl?: () => string | undefined;
   /** Fetches a new grant unless an attempt was made within the last minute. */
   refresh: () => Promise<string | null>;
 };
 
 // `expiresAtMs` is on this browser's clock, not the server's: see fetchGrant.
 type Grant = {
-  previewPending?: boolean;
-  previewUrl?: string;
   baseUrl: string;
   expiresAtMs: number | null;
 };
@@ -49,8 +45,6 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
   const data = (
     body as {
       data?: {
-        previewPending?: unknown;
-        previewUrl?: unknown;
         baseUrl?: unknown;
         expiresAt?: unknown;
       };
@@ -59,15 +53,7 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
   if (!data || typeof data.baseUrl !== 'string' || !data.baseUrl.startsWith('https://')) {
     return null;
   }
-  const previewUrl =
-    typeof data.previewUrl === 'string' &&
-    (data.previewUrl.startsWith('https://') ||
-      (window.location.protocol === 'http:' && data.previewUrl.startsWith('http://')))
-      ? data.previewUrl
-      : undefined;
-  const previewPending = data.previewPending === true;
-  if (typeof data.expiresAt !== 'number')
-    return { baseUrl: data.baseUrl, expiresAtMs: null, previewUrl, previewPending };
+  if (typeof data.expiresAt !== 'number') return { baseUrl: data.baseUrl, expiresAtMs: null };
   // The server's expiry is on the server's clock. Measure the remaining lifetime
   // against the server's Date header and add it to the local clock, so a browser
   // whose clock is hours off still refreshes on time instead of once a minute.
@@ -77,8 +63,6 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
   return {
     baseUrl: data.baseUrl,
     expiresAtMs: Date.now() + remainingMs,
-    previewUrl,
-    previewPending,
   };
 }
 
@@ -195,9 +179,6 @@ export function useBunnyPlaybackSource(endpoint: string | null): BunnyPlaybackSo
       baseUrl: current?.baseUrl ?? null,
       failed: current !== null && current.baseUrl === null,
       getLatestBaseUrl,
-      mayHaveCopy: () =>
-        Boolean(latestRef.current?.previewPending || latestRef.current?.previewUrl),
-      getPreviewUrl: () => latestRef.current?.previewUrl,
       refresh,
     }),
     [current, getLatestBaseUrl, refresh]

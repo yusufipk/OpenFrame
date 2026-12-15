@@ -8,7 +8,6 @@ import { logError } from '@/lib/logger';
 
 const preferenceSelect = {
   requireProjectDeleteNameConfirmation: true,
-  askForReviewCopy: true,
 } as const;
 
 // GET /api/settings/preferences: the signed-in user's own UI preferences

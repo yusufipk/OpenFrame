@@ -211,7 +211,6 @@ export default function SettingsPage({
   const [storageLoading, setStorageLoading] = useState(true);
   const [message, setMessage] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
   const [requireDeleteNameConfirmation, setRequireDeleteNameConfirmation] = useState(true);
-  const [askForReviewCopy, setAskForReviewCopy] = useState(true);
   const [savingPreference, setSavingPreference] = useState(false);
   // Stays false if the preference could not be read, so the toggle never saves a guessed value.
   const [preferenceLoaded, setPreferenceLoaded] = useState(false);
@@ -256,7 +255,6 @@ export default function SettingsPage({
         if (preferencesRes.ok) {
           const data = await preferencesRes.json();
           setRequireDeleteNameConfirmation(data.data.requireProjectDeleteNameConfirmation);
-          setAskForReviewCopy(data.data.askForReviewCopy ?? true);
           setPreferenceLoaded(true);
         }
       } catch {
@@ -303,31 +301,26 @@ export default function SettingsPage({
   }, [settings, telegramChatId, showMessage]);
 
   // Saved on toggle, apart from the notification form and its Save button.
-  const togglePreference = async (
-    key: 'askForReviewCopy' | 'requireProjectDeleteNameConfirmation'
-  ) => {
-    const [current, setCurrent] =
-      key === 'askForReviewCopy'
-        ? ([askForReviewCopy, setAskForReviewCopy] as const)
-        : ([requireDeleteNameConfirmation, setRequireDeleteNameConfirmation] as const);
+  const togglePreference = async () => {
+    const current = requireDeleteNameConfirmation;
     const next = !current;
     setSavingPreference(true);
-    setCurrent(next);
+    setRequireDeleteNameConfirmation(next);
     try {
       const res = await fetch('/api/settings/preferences', {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ [key]: next }),
+        body: JSON.stringify({ requireProjectDeleteNameConfirmation: next }),
       });
       if (!res.ok) {
         const data = await res.json().catch(() => ({}));
-        setCurrent(current);
+        setRequireDeleteNameConfirmation(current);
         showMessage('error', data.error || 'Failed to save preference');
         return;
       }
       showMessage('success', 'Preference saved');
     } catch {
-      setCurrent(current);
+      setRequireDeleteNameConfirmation(current);
       showMessage('error', 'Failed to save preference');
     } finally {
       setSavingPreference(false);
@@ -895,14 +888,8 @@ export default function SettingsPage({
             </CardHeader>
             <CardContent className="space-y-3">
               <ToggleButton
-                enabled={askForReviewCopy}
-                onToggle={() => togglePreference('askForReviewCopy')}
-                disabled={savingPreference || !preferenceLoaded}
-                label="Ask about 720p previews for large uploads"
-              />
-              <ToggleButton
                 enabled={requireDeleteNameConfirmation}
-                onToggle={() => togglePreference('requireProjectDeleteNameConfirmation')}
+                onToggle={togglePreference}
                 disabled={savingPreference || !preferenceLoaded}
                 label="Type the project name to delete"
                 description="When off, deleting a project asks for a simple confirmation instead"

@@ -3,7 +3,6 @@ import {
   ListObjectsV2Command,
   type ListObjectsV2CommandInput,
 } from '@aws-sdk/client-s3';
-import { REVIEW_TTL_MS } from '../lib/review-copy';
 import { db, disconnectDb } from '../lib/db';
 import { r2Client, R2_BUCKET_NAME } from '../lib/r2';
 import { cleanupExpiredBillingWorkspaces } from './expired-billing-cleanup';
@@ -15,6 +14,8 @@ import { logError } from '@/lib/logger';
 // it. An object only counts as abandoned once nothing has claimed it for long enough that
 // no upload, retry or delayed finalisation could still be in flight.
 const UNATTACHED_UPLOAD_TTL_MS = 7 * 24 * 60 * 60 * 1000;
+// Preserve the original expiry for temporary files left by older clients.
+const LEGACY_PREVIEW_TTL_MS = 24 * 60 * 60 * 1000;
 const CHUNK_SIZE = 500;
 const PREFIXES = ['images/', 'voice/', 'videos/'] as const;
 
@@ -124,7 +125,7 @@ async function listCleanupCandidates(): Promise<{
       for (const item of contents) {
         if (!item.Key || !item.LastModified) continue;
         const deadline = item.Key.startsWith('videos/review-previews/')
-          ? Date.now() - REVIEW_TTL_MS
+          ? Date.now() - LEGACY_PREVIEW_TTL_MS
           : cutoff;
         if (item.LastModified.getTime() > deadline) continue;
 

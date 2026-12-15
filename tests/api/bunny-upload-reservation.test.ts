@@ -74,23 +74,31 @@ async function initUpload(projectId: string, sizeBytes: bigint) {
 }
 
 describe('POST /api/projects/[projectId]/videos/bunny-init', () => {
-  it('offers a preview above 7 GB only while the uploader wants prompts', async () => {
+  it('only initializes the original upload, even with R2 configured for large files', async () => {
     vi.stubEnv('R2_ACCESS_KEY_ID', 'test');
     vi.stubEnv('R2_SECRET_ACCESS_KEY', 'test');
     vi.stubEnv('R2_BUCKET_NAME', 'test');
     vi.stubEnv('R2_ENDPOINT', 'https://storage.test');
     const { owner, project } = await seedProject({ ownerUser: await createSubscribedUser() });
     signedInAs(owner);
-    const available = async (size: number) => {
-      const result = await initUpload(project.id, BigInt(size));
-      expect(result.status).toBe(200);
-      return (await readData(result)).reviewCopyAvailable;
-    };
-    expect(await available(7000000000)).toBeUndefined();
-    expect(await available(7000000001)).toBe(true);
-    await db.user.update({ where: { id: owner.id }, data: { askForReviewCopy: false } });
-    expect(await available(8000000000)).toBeUndefined();
+    const result = await initUpload(project.id, BigInt(8000000000));
+    expect(result.status).toBe(200);
+    const grant = await readData(result);
+    expect(grant.uploadToken).toBeTruthy();
+    expect(grant).not.toHaveProperty('reviewCopyAvailable');
+    const legacy = await callRoute(
+      initProjectBunnyUpload,
+      initRequest(project.id, {
+        videoId: grant.videoId,
+        uploadToken: grant.uploadToken,
+        previewSizeBytes: 1024,
+      }),
+      { projectId: project.id }
+    );
+    expect(legacy.status).toBe(400);
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
+
   it('refuses an init that does not say how big the upload is', async () => {
     const scenario = await seedProject();
     signedInAs(scenario.owner);

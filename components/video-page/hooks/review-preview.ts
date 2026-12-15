@@ -38,9 +38,6 @@ export function startReviewPreview({
   playlist,
   refresh,
   originalUrl,
-  previewUrl,
-  refreshCopy,
-  onBeforeSwitch,
   onSource,
   onReady,
 }: {
@@ -52,22 +49,15 @@ export function startReviewPreview({
   playlist: () => string;
   refresh: () => void;
   originalUrl?: string;
-  previewUrl?: string;
-  refreshCopy?: () => Promise<string | undefined>;
-  onBeforeSwitch?: () => void;
-  onSource: (source: 'local' | 'original' | 'copy' | null) => void;
+  onSource: (source: 'local' | 'original' | null) => void;
   onReady: () => void;
 }) {
   const file = keepOriginal ? undefined : localReviewFile(versionId, owner);
   const blob = file && localVideoUrl(file);
-  let url = keepOriginal ? originalUrl : (blob ?? previewUrl ?? (file ? undefined : originalUrl));
+  let url = file ? blob : originalUrl;
   if (file && !blob) forgetLocalReview(versionId);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
-  let refreshing = false;
-  let copyFailed = false;
-  let originalFailed = Boolean(file);
-  let nextRefresh = Date.now() + 60_000;
   let checking = false;
   let checkAgain = false;
   const controller = new AbortController();
@@ -80,51 +70,15 @@ export function startReviewPreview({
 
   function failed() {
     if (!url) return;
-    const local = url === blob;
-    if (url === previewUrl) copyFailed = true;
-    else originalFailed = true;
-    const next = local
-      ? previewUrl
-      : url === previewUrl && !originalFailed
-        ? originalUrl
-        : undefined;
-    if (local) forgetLocalReview(versionId);
+    if (url === blob) forgetLocalReview(versionId);
     onSource(null);
     release();
-    if (next) {
-      url = next;
-      onSource(next === previewUrl ? 'copy' : 'original');
-      video.src = next;
-    } else video.removeAttribute('src');
+    video.removeAttribute('src');
     video.load();
   }
 
   function checkPicture() {
     if (!video.videoWidth || !video.videoHeight) failed();
-  }
-
-  // An opted-in copy may finish after this viewer opened the page. The
-  // playback route checks access again before returning any new URL.
-  async function discoverCopy() {
-    if (
-      !refreshCopy ||
-      copyFailed ||
-      refreshing ||
-      (url && (url === blob || url === previewUrl)) ||
-      Date.now() < nextRefresh
-    )
-      return;
-    refreshing = true;
-    nextRefresh = Date.now() + 60_000;
-    const copy = await refreshCopy().catch(() => undefined);
-    refreshing = false;
-    if (signal.aborted || !copy || copy === previewUrl) return;
-    if (url) onBeforeSwitch?.();
-    previewUrl = copy;
-    url = copy;
-    onSource('copy');
-    video.src = copy;
-    video.load();
   }
 
   // Never detach a working preview on a notification alone. A CDN edge
@@ -150,7 +104,6 @@ export function startReviewPreview({
       onReady();
       return;
     }
-    void discoverCopy();
     timer = setTimeout(probe, checkAgain ? 0 : 8000);
     checkAgain = false;
   }
@@ -181,7 +134,7 @@ export function startReviewPreview({
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
   if (url) {
-    onSource(url === blob ? 'local' : url === previewUrl ? 'copy' : 'original');
+    onSource(url === blob ? 'local' : 'original');
     if (!keepOriginal) {
       video.src = url;
       video.load();

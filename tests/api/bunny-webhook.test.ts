@@ -1,11 +1,9 @@
 import { createHmac } from 'node:crypto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { POST } from '@/app/api/bunny/webhook/route';
-import { dropReviewCopy } from '@/lib/bunny-review-copy';
 import { notifyBunnyReady } from '@/lib/bunny-ready';
 import { apiRequest } from '../helpers/request';
 
-vi.mock('@/lib/bunny-review-copy', () => ({ dropReviewCopy: vi.fn() }));
 vi.mock('@/lib/bunny-ready', async (original) => ({
   ...(await original<typeof import('@/lib/bunny-ready')>()),
   notifyBunnyReady: vi.fn(),
@@ -43,16 +41,13 @@ describe('Bunny webhook', () => {
     expect((await send(body(4), body(2))).status).toBe(401);
     expect((await send(body(4, 43))).status).toBe(403);
     expect(notifyBunnyReady).not.toHaveBeenCalled();
-    expect(dropReviewCopy).not.toHaveBeenCalled();
   });
   it('ignores live events and intermediate states and authenticates the exact bytes', async () => {
     for (const raw of [body(4, 42, true), body(2)]) expect((await send(raw)).status).toBe(200);
     expect(notifyBunnyReady).not.toHaveBeenCalled();
     expect((await send(body(4))).status).toBe(200);
     expect(notifyBunnyReady).toHaveBeenCalledExactlyOnceWith('test-video');
-    expect(dropReviewCopy).not.toHaveBeenCalled();
     expect((await send(body(3))).status).toBe(200);
-    expect(dropReviewCopy).toHaveBeenCalledExactlyOnceWith('test-video');
     expect(notifyBunnyReady).toHaveBeenCalledTimes(2);
   });
   it('refuses oversized or unconfigured callbacks', async () => {
