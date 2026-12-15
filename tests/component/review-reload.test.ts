@@ -6,6 +6,7 @@ import {
 } from '@/lib/client/upload-review';
 import {
   localReviewFile,
+  takeUploadTime,
   rememberLocalReview,
   clearLocalReviews,
   reconnectLocalReview,
@@ -84,10 +85,13 @@ describe('reload bridge', () => {
     vi.useFakeTimers();
     const worker = vi.fn();
     vi.stubGlobal('SharedWorker', worker);
-    rememberLocalReview('v', 'owner', new File(['movie'], 'clip.mp4'));
+    const file = new File(['movie'], 'clip.mp4');
+    for (const version of ['v', 'position', 'restore'])
+      rememberLocalReview(version, 'owner', file, 15);
     vi.setSystemTime(Date.now() + 7200001);
     expect(localReviewFile('v', 'owner')).toBeUndefined();
-    reconnectLocalReview('v', 'owner', new AbortController().signal);
+    expect(takeUploadTime('position', 'owner')).toBe(0);
+    reconnectLocalReview('restore', 'owner', new AbortController().signal);
     expect(worker).not.toHaveBeenCalled();
   });
   it('broadcasts resets even when secure-context randomUUID is unavailable', () => {
@@ -145,6 +149,29 @@ describe('reload bridge', () => {
       expect(port.close).toHaveBeenCalledOnce();
     }
   );
+  it('does not restore a worker reply queued just before a session reset', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('performance', { getEntriesByType: () => [{ type: 'reload' }] });
+    const port = {
+      postMessage: vi.fn(),
+      close: vi.fn(),
+      onmessage: null as null | ((event: MessageEvent) => void),
+    };
+    vi.stubGlobal(
+      'SharedWorker',
+      class {
+        port = port;
+      }
+    );
+    const file = new File(['movie'], 'cut.mov');
+    shareForReload('v', 'owner', file, Date.now() + 5000);
+    const pending = reconnectLocalReview('v', 'owner', new AbortController().signal);
+    expect(port.postMessage).toHaveBeenLastCalledWith(expect.objectContaining({ action: 'read' }));
+    port.onmessage?.(new MessageEvent('message', { data: file }));
+    clearLocalReviews();
+    await pending;
+    expect(localReviewFile('v', 'owner')).toBeUndefined();
+  });
   it('falls back to streaming if the worker never replies', async () => {
     vi.useFakeTimers();
     const closed = vi.fn();

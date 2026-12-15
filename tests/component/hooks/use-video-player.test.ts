@@ -304,7 +304,11 @@ describe('local Bunny upload handoff', () => {
     vi.stubGlobal(
       'fetch',
       vi.fn(async (_url: string, init?: RequestInit) => {
-        if (init?.method === 'HEAD') checking = init.signal;
+        if (init?.method === 'HEAD') {
+          checking = init.signal;
+          return new Response(null, { headers: { 'content-length': '6' } });
+        }
+        if (_url.endsWith('/original')) return new Response('sample', { status: 206 });
         return new Response(null, { status: 404 });
       })
     );
@@ -328,11 +332,17 @@ describe('local Bunny upload handoff', () => {
     );
     video.readyState = 0;
     act(() => video.fire('error'));
-    const pending = result.current.openLocalFile?.(new File(['sample'], 'movie.mov'));
+    const file = new File(['sample'], 'movie.mov');
+    const sample = new TextEncoder().encode('sample');
+    const read = vi.fn(async () => sample.buffer);
+    vi.spyOn(file, 'slice').mockReturnValue(Object.assign(new Blob(), { arrayBuffer: read }));
+    const pending = result.current.openLocalFile?.(file);
     expect(checking?.aborted).toBe(false);
-    window.dispatchEvent(new Event('openframe:reviews-cleared'));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'openframe:reset-local-reviews' }));
     expect(checking?.aborted).toBe(true);
     await pending;
+    expect(read).toHaveBeenCalledOnce();
+    expect(localReviewFile('ver1', 'user1')).toBeUndefined();
   });
 
   it('drops the cached original if the account loses download access', () => {

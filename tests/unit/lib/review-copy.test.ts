@@ -92,14 +92,19 @@ describe('720p opt-in', () => {
     const file = { size: 8000000000 } as File;
     const job = offerReviewCopy(file, grant)!;
     readCopyOffer(file)?.action?.();
-    workers[0].onmessage?.({ data: { readFrames: true } });
-    const signal = vi.mocked(sendReviewFrames).mock.calls[0][2];
-    expect(signal.aborted).toBe(false);
-    job.finish();
-    workers[0].onmessage?.({ data: { software: true } });
-    expect(signal.aborted).toBe(true);
-    expect(unloadGuardCount()).toBe(1);
-    job.cancel();
+    try {
+      workers[0].onmessage?.({ data: { readFrames: true } });
+      const signal = vi.mocked(sendReviewFrames).mock.calls[0][2];
+      expect(signal.aborted).toBe(false);
+      job.finish();
+      workers[0].onmessage?.({ data: { software: true } });
+      expect(signal.aborted).toBe(true);
+      expect(unloadGuardCount()).toBe(1);
+      workers[0].onmessage?.({ data: { percent: 3 } });
+      expect(readCopyOffer(file)?.label).toBe('Creating 720p preview · 3%');
+    } finally {
+      job.cancel();
+    }
     expect(unloadGuardCount()).toBe(0);
   });
   it('distinguishes a rejected preview upload from an encoding failure', async () => {

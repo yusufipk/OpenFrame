@@ -122,8 +122,9 @@ export function reconnectLocalReview(version: string, owner: string, signal: Abo
     return;
   }
   return restoreOnReload(version, owner, signal)?.then((result) => {
-    if (!result) return;
-    if (signal.aborted || recent.has(version)) {
+    // The account can reset between delivery of the worker reply and this callback.
+    if (!result?.isCurrent()) return;
+    if (signal.aborted || recent.has(version) || result.until <= Date.now()) {
       result.detach();
       return;
     }

@@ -90,7 +90,8 @@ export function restoreOnReload(version: string, owner: string, signal: AbortSig
       'reload'
   )
     return;
-  return new Promise<{ file: File; until: number; detach: () => void } | undefined>((resolve) => {
+  type RestoredFile = { file: File; until: number; isCurrent: () => boolean; detach: () => void };
+  return new Promise<RestoredFile | undefined>((resolve) => {
     let worker: SharedWorker;
     const cancel = () => finish();
     const timeout = setTimeout(cancel, 900);
@@ -105,6 +106,7 @@ export function restoreOnReload(version: string, owner: string, signal: AbortSig
         resolve({
           file,
           until: ticket!.until,
+          isCurrent: () => connections.get(version)?.worker === worker,
           detach: () => {
             if (connections.get(version)?.worker === worker) connections.delete(version);
             worker.port.close();

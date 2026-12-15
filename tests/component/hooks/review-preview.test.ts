@@ -78,7 +78,7 @@ describe('review preview', () => {
     expect(src).toMatch(/^blob:/);
     await vi.advanceTimersByTimeAsync(0);
     const count = vi.mocked(fetch).mock.calls.length;
-    window.dispatchEvent(new Event('openframe:reviews-cleared'));
+    window.dispatchEvent(new StorageEvent('storage', { key: 'openframe:reset-local-reviews' }));
     expect(video.hasAttribute('src')).toBe(false);
     expect(onSource).toHaveBeenLastCalledWith(null);
     expect(revoke).toHaveBeenCalledWith(src);

@@ -25,8 +25,9 @@ export async function encodeReviewFrames(
   // A file may have trailing audio or a long still. Check the actual last
   // video sample instead of assuming the container duration is a frame time.
   const last = await new EncodedPacketSink(video).getPacket(Infinity, { metadataOnly: true });
-  if (!last || !Number.isFinite(last.timestamp)) return false;
-  const { timestamp: lastTime, duration: lastDuration } = last;
+  if (!last || !Number.isFinite(last.timestamp) || last.timestamp < 0) return false;
+  const lastTime = last.timestamp;
+  const lastDuration = Number.isFinite(last.duration) && last.duration > 0 ? last.duration : 0;
   const videoSource = new CanvasSource(canvas, {
     codec: 'avc',
     bitrate: size.bitrate,
@@ -39,6 +40,7 @@ export async function encodeReviewFrames(
   let packet = await packets?.next();
   let first = true;
   let previous = -1;
+  let captured = -1;
   async function writeUntil(time: number, drainAudio = false) {
     if (previous < 0 || time <= previous) return;
     // Media timestamps can be sparse for stills and variable-rate footage.
@@ -68,7 +70,9 @@ export async function encodeReviewFrames(
           return;
         }
         if (data.end && previous >= 0) {
-          if (lastTime - previous > 0.5)
+          // A missed end card must not extend the preceding frame across the still.
+          const tolerance = lastDuration > 0.5 ? 0.001 : 0.5;
+          if (lastTime - captured > tolerance)
             throw new NativePlaybackError('Missing final video frames');
           await writeUntil(Math.max(lastTime + lastDuration, previous + 1 / 30), true);
           if (audio && first) throw new Error('Missing audio');
@@ -86,9 +90,10 @@ export async function encodeReviewFrames(
           if (audioSource) output.addAudioTrack(audioSource);
           await output.start();
         }
-        if (time > previous) {
+        if (time > captured) {
           await writeUntil(time);
           ctx!.drawImage(frame, 0, 0, size.width, size.height);
+          captured = time;
           previous = previous < 0 ? 0 : time;
         }
         self.postMessage({ nextFrame: true });

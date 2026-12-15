@@ -3,6 +3,11 @@ import { afterEach, expect, it, vi } from 'vitest';
 const add = vi.fn();
 const finalize = vi.fn();
 const register = vi.fn();
+const dispose = vi.fn();
+const cancelOutput = vi.fn(async () => {});
+const getPacket = vi.fn(async () => ({ timestamp: 1120.96, duration: 0.04 }));
+const addAudio = vi.fn();
+const getAudio = vi.fn<() => object | null>(() => null);
 vi.mock('@hevcjs/mediabunny-plugin', () => ({ registerHevcDecoder: () => register() }));
 const video = {
   getCodec: async () => 'avc',
@@ -17,20 +22,26 @@ vi.mock('mediabunny', () => ({
     add = add;
   },
   EncodedPacketSink: class {
-    getPacket = async () => ({ timestamp: 1120.96, duration: 0.04 });
+    getPacket = getPacket;
+    async *packets() {
+      yield { timestamp: 0 };
+      yield { timestamp: 1144 };
+    }
   },
-  EncodedAudioPacketSource: class {},
+  EncodedAudioPacketSource: class {
+    add = addAudio;
+  },
   Input: class {
     getPrimaryVideoTrack() {
       return video;
     }
     getPrimaryAudioTrack() {
-      return null;
+      return getAudio();
     }
     getDurationFromMetadata() {
       return 1145;
     }
-    dispose() {}
+    dispose = dispose;
   },
   BlobSource: class {},
   canEncodeVideo: async () => true,
@@ -41,8 +52,12 @@ vi.mock('mediabunny', () => ({
   Output: class {
     addVideoTrack() {}
     async start() {}
-    finalize = finalize;
-    cancel = async () => {};
+    addAudioTrack() {}
+    async finalize() {
+      finalize();
+      await this.options.target.stream.getWriter().write(new Uint8Array([4, 5, 6]));
+    }
+    cancel = cancelOutput;
     constructor(readonly options: { target: { stream: WritableStream } }) {}
   },
   Conversion: {
@@ -84,6 +99,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
   vi.useRealTimers();
   vi.clearAllMocks();
+  getAudio.mockReset();
 });
 
 async function nativeJob() {
@@ -119,6 +135,9 @@ it('restarts a truncated native capture instead of stretching the last frame to 
     expect(scope.postMessage).toHaveBeenCalledWith({ blob: expect.any(Blob) })
   );
   expect(register).toHaveBeenCalledOnce();
+  expect(cancelOutput).toHaveBeenCalledOnce();
+  expect(dispose).toHaveBeenCalledBefore(register);
+  expect(scope.postMessage.mock.calls.filter(([m]) => m.software)).toHaveLength(1);
   expect(finalize).not.toHaveBeenCalled();
   expect(add).not.toHaveBeenCalled();
 });
@@ -135,13 +154,44 @@ it.each([
   expect(register).not.toHaveBeenCalled();
 });
 
-it('ends the video at its last sample even if the container is longer', async () => {
+it.each([0.04, NaN, Infinity])(
+  'ends the video at the last sample with duration %s and drains trailing audio',
+  async (duration) => {
+    getPacket.mockResolvedValueOnce({ timestamp: 1120.96, duration });
+    getAudio.mockReturnValue({
+      getCodec: async () => 'aac',
+      computePacketStats: async () => ({ averageBitrate: 128000 }),
+      getDecoderConfig: async () => ({ codec: 'aac' }),
+    });
+    const { scope, send } = await nativeJob();
+    send(1120960000);
+    await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledWith({ nextFrame: true }));
+    scope.onmessage({ data: { end: true } });
+    await vi.waitFor(() =>
+      expect(scope.postMessage).toHaveBeenCalledWith({ blob: expect.any(Blob) })
+    );
+    const blob = scope.postMessage.mock.calls.find(([message]) => message.blob)![0].blob;
+    expect(blob.type).toBe('video/mp4');
+    expect([...new Uint8Array(await blob.arrayBuffer())]).toEqual([4, 5, 6]);
+    expect(scope.postMessage).not.toHaveBeenCalledWith(expect.objectContaining({ failed: true }));
+    expect(getPacket).toHaveBeenCalledWith(Infinity, { metadataOnly: true });
+    expect(addAudio.mock.calls.map(([packet]) => packet.timestamp)).toEqual([0, 1144]);
+    expect(finalize).toHaveBeenCalledOnce();
+    expect(add.mock.calls[1][0]).toBe(1120.96);
+    expect(add.mock.calls[1][1]).toBeCloseTo(Number.isFinite(duration) ? duration : 1 / 30, 5);
+    expect(register).not.toHaveBeenCalled();
+  }
+);
+
+it('retries if the final still was skipped just after the preceding frame', async () => {
+  getPacket.mockResolvedValueOnce({ timestamp: 1120.96, duration: 10 });
   const { scope, send } = await nativeJob();
-  send(1120960000);
+  send(1120920000);
   await vi.waitFor(() => expect(scope.postMessage).toHaveBeenCalledWith({ nextFrame: true }));
   scope.onmessage({ data: { end: true } });
-  await vi.waitFor(() => expect(finalize).toHaveBeenCalledOnce());
-  expect(add.mock.calls[1][0]).toBe(1120.96);
-  expect(add.mock.calls[1][1]).toBeCloseTo(0.04);
-  expect(register).not.toHaveBeenCalled();
+  await vi.waitFor(() =>
+    expect(scope.postMessage).toHaveBeenCalledWith({ blob: expect.any(Blob) })
+  );
+  expect(register).toHaveBeenCalledOnce();
+  expect(finalize).not.toHaveBeenCalled();
 });

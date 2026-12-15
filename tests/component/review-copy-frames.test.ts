@@ -75,16 +75,27 @@ describe('local playback decoder', () => {
   it('waits for the outstanding write before reporting missing frames at the end', () => {
     const { video, worker, emit, ack } = setup();
     emit(0);
-    emit(0.1);
     emit(1.1);
+    expect(video.pause).toHaveBeenCalledOnce();
     video.dispatchEvent(new Event('ended'));
     expect(worker.postMessage).toHaveBeenCalledTimes(1);
     ack();
     expect(worker.postMessage).toHaveBeenLastCalledWith({ fallback: false, failed: true });
   });
+  it('detects a gap in the presentation counter while the encoder is ready', () => {
+    const { worker, emit, ack } = setup();
+    emit(0);
+    emit(0.1);
+    ack();
+    emit(1.1);
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ fallback: false, failed: true });
+  });
   it('accepts a sparse still and defers a playback error until its write finishes', () => {
+    vi.useFakeTimers();
     const { video, worker, emit, ack } = setup();
     emit(0);
+    vi.advanceTimersByTime(20);
+    expect(video.pause).not.toHaveBeenCalled();
     ack();
     emit(2);
     expect(worker.postMessage.mock.calls[1][0].frame.timestamp).toBe(2000000);
