@@ -22,7 +22,7 @@ describe('review preview', () => {
       'URL',
       class extends URL {
         static createObjectURL() {
-          return 'blob:local';
+          return `blob:${window.location.origin}/local`;
         }
         static revokeObjectURL = revoke;
       }
@@ -68,6 +68,16 @@ describe('review preview', () => {
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'video/mp4', size: 3 }));
   });
 
+  it.each([
+    'https://example.org/file',
+    'blob:https://example.org/cut',
+    `blob:${window.location.origin}/cut#other`,
+  ])('rejects an unexpected object URL %s', (url) => {
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce(url);
+    expect(localVideoUrl(file)).toBeUndefined();
+    expect(revoke).toHaveBeenCalledWith(url);
+  });
+
   it('backs off when the manifest exists but a rendition failed to load', async () => {
     vi.mocked(fetch).mockImplementation(async (url) =>
       url === manifest
@@ -85,14 +95,14 @@ describe('review preview', () => {
     rememberLocalReview('v1', file);
     const video = open('v1');
     await vi.advanceTimersByTimeAsync(0);
-    expect(video.src).toBe('blob:local');
+    expect(video.src).toBe(`blob:${window.location.origin}/local`);
     expect(onReady).not.toHaveBeenCalled();
     ready = true;
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
     expect(localReviewFile('v1')).toBeUndefined();
     stop?.();
-    expect(revoke).toHaveBeenCalledWith('blob:local');
+    expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
   });
 
   it('waits for Bunny when a local cut has no decodable picture', async () => {
@@ -107,7 +117,7 @@ describe('review preview', () => {
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).toHaveBeenCalledOnce();
     expect(localReviewFile('v1')).toBeUndefined();
-    expect(revoke).toHaveBeenCalledWith('blob:local');
+    expect(revoke).toHaveBeenCalledWith(`blob:${window.location.origin}/local`);
   });
 
   it('never attaches another version’s file or acts on a late probe after teardown', async () => {

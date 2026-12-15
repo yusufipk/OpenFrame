@@ -11,7 +11,16 @@ export function localVideoUrl(file: File): string | undefined {
   const extension = getVideoExtensionFromFileName(file.name);
   const type = extension && getVideoMimeFromExtension(extension);
   if (!type) return;
-  return URL.createObjectURL(file.slice(0, file.size, type));
+  const url = URL.createObjectURL(file.slice(0, file.size, type));
+  // A local object URL has one opaque ID under the current origin. Never
+  // forward an arbitrary URL or a document fragment to the player.
+  const prefix = `blob:${window.location.origin}/`;
+  const id = url.slice(prefix.length);
+  if (!url.startsWith(prefix) || !/^[a-zA-Z0-9-]+$/.test(id)) {
+    URL.revokeObjectURL(url);
+    return;
+  }
+  return prefix + encodeURIComponent(id);
 }
 
 // File handles stay in this tab. Never persist the contents or a blob URL.

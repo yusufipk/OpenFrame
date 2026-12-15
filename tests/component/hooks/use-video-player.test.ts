@@ -260,7 +260,7 @@ describe('local Bunny upload handoff', () => {
         'URL',
         class extends URL {
           static createObjectURL() {
-            return 'blob:local-cut';
+            return `blob:${window.location.origin}/local-cut`;
           }
           static revokeObjectURL = vi.fn();
         }
@@ -284,7 +284,7 @@ describe('local Bunny upload handoff', () => {
         activeProviderId: 'bunny',
         embedUrl: 'https://example.org/v/playlist.m3u8',
       });
-      expect(video.src).toBe('blob:local-cut');
+      expect(video.src).toBe(`blob:${window.location.origin}/local-cut`);
       expect(result.current.isLocalPreview).toBe(true);
       video.currentTime = 23.75;
       if (!paused) startPlayback(video);
