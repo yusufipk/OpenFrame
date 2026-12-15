@@ -17,6 +17,7 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
   let busy = false;
   let sent = false;
   let ended = false;
+  let interrupted = false;
   let playbackAttempt = 0;
   let pausedForEncoder = false;
   let stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -41,6 +42,13 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
   }
   function fail() {
     if (closed) return;
+    // Let the worker finish its current write before it cancels the muxer.
+    if (busy) {
+      interrupted = true;
+      pausedForEncoder = true;
+      visibility();
+      return;
+    }
     close();
     worker.postMessage({ fallback: !sent, failed: sent });
   }
@@ -54,7 +62,8 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
     if (!event.data?.nextFrame || closed) return;
     busy = false;
     clearTimeout(stallTimer);
-    if (ended) finish();
+    if (interrupted) fail();
+    else if (ended) finish();
     else if (pausedForEncoder) {
       pausedForEncoder = false;
       visibility();
@@ -74,11 +83,16 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
     }
   }
   function next(_: number, info: VideoFrameCallbackMetadata) {
-    if (closed) return;
+    if (closed || interrupted) return;
     callback = video.requestVideoFrameCallback(next);
-    if (busy || document.hidden) return;
-    if (sent && info.mediaTime - lastTime > 0.5 && info.presentedFrames > lastPresented + 1)
+    const skipping = busy || document.hidden;
+    if (
+      sent &&
+      info.mediaTime - lastTime > 0.5 &&
+      (skipping || info.presentedFrames > lastPresented + 1)
+    )
       return fail();
+    if (skipping) return;
     lastTime = info.mediaTime;
     lastPresented = info.presentedFrames;
     try {
@@ -91,12 +105,15 @@ export function sendReviewFrames(file: File, worker: Worker, signal: AbortSignal
       clearTimeout(timer);
       busy = sent = true;
       // Do not keep decoding and losing frames while the encoder is blocked.
-      stallTimer = setTimeout(() => {
-        if (!closed && busy && !ended) {
-          pausedForEncoder = true;
-          visibility();
-        }
-      }, 100);
+      stallTimer = setTimeout(
+        () => {
+          if (!closed && busy && !ended) {
+            pausedForEncoder = true;
+            visibility();
+          }
+        },
+        40 / Math.max(1, video.playbackRate)
+      );
     } catch {
       fail();
     }

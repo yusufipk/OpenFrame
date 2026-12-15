@@ -28,6 +28,9 @@ function setup() {
   video.play = vi.fn(async () => {});
   video.pause = vi.fn();
   video.load = vi.fn();
+  let presentedFrames = 0;
+  const ack = () =>
+    worker.dispatchEvent(new MessageEvent('message', { data: { nextFrame: true } }));
   sendReviewFrames(new File(['file'], 'movie.mov'), worker as unknown as Worker, controller.signal);
   return {
     video,
@@ -35,11 +38,17 @@ function setup() {
     controller,
     revokeObjectURL,
     url,
-    emit: (time: number) => frame(0, { mediaTime: time } as VideoFrameCallbackMetadata),
+    ack,
+    emit: (time: number) =>
+      frame(0, {
+        mediaTime: time,
+        presentedFrames: ++presentedFrames,
+      } as VideoFrameCallbackMetadata),
   };
 }
 describe('local playback decoder', () => {
   afterEach(() => {
+    vi.useRealTimers();
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -62,6 +71,45 @@ describe('local playback decoder', () => {
     worker.dispatchEvent(new MessageEvent('message', { data: { nextFrame: true } }));
     expect(worker.postMessage).toHaveBeenLastCalledWith({ end: true });
     expect(revokeObjectURL).toHaveBeenCalledWith(url);
+  });
+  it('waits for the outstanding write before reporting missing frames at the end', () => {
+    const { video, worker, emit, ack } = setup();
+    emit(0);
+    emit(0.1);
+    emit(1.1);
+    video.dispatchEvent(new Event('ended'));
+    expect(worker.postMessage).toHaveBeenCalledTimes(1);
+    ack();
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ fallback: false, failed: true });
+  });
+  it('accepts a sparse still and defers a playback error until its write finishes', () => {
+    const { video, worker, emit, ack } = setup();
+    emit(0);
+    ack();
+    emit(2);
+    expect(worker.postMessage.mock.calls[1][0].frame.timestamp).toBe(2000000);
+    video.dispatchEvent(new Event('error'));
+    expect(worker.postMessage).toHaveBeenCalledTimes(2);
+    ack();
+    expect(worker.postMessage).toHaveBeenLastCalledWith({ fallback: false, failed: true });
+  });
+  it('pauses accelerated decoding for a slow encoder and resumes only in a visible tab', () => {
+    vi.useFakeTimers();
+    const { video, controller, emit, ack } = setup();
+    Object.defineProperties(video, { videoWidth: { value: 3840 }, duration: { value: 4320 } });
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.playbackRate).toBe(3);
+    emit(0);
+    vi.advanceTimersByTime(20);
+    expect(video.pause).toHaveBeenCalledOnce();
+    const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    document.dispatchEvent(new Event('visibilitychange'));
+    ack();
+    expect(video.play).toHaveBeenCalledOnce();
+    hidden.mockReturnValue(false);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(video.play).toHaveBeenCalledTimes(2);
+    controller.abort();
   });
   it('switches to software decoding for an audio-only HEVC element', () => {
     const { video, worker, controller, revokeObjectURL } = setup();

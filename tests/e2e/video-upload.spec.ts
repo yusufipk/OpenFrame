@@ -117,8 +117,8 @@ test('a video file is uploaded to object storage and a second version is added',
   });
   await expect(page.getByPlaceholder('Add a comment...')).toHaveValue('Draft for later');
   await page.reload();
-  await expect(page.getByText('Draft for later', { exact: true })).toHaveCount(0);
   await expect(page.getByText('Trim the opening shot').first()).toBeVisible();
+  await expect(page.getByText('Draft for later', { exact: true })).toHaveCount(0);
 
   // --- second version ------------------------------------------------------
 

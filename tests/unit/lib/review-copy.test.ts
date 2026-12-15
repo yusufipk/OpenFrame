@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { offerReviewCopy, readCopyOffer } from '@/lib/client/review-copy';
 
+import { sendReviewFrames } from '@/lib/client/review-copy-frames';
+import { unloadGuardCount } from '@/lib/client/unload-guard';
+vi.mock('@/lib/client/review-copy-frames', () => ({ sendReviewFrames: vi.fn() }));
 import { reviewBitrate } from '@/lib/review-copy';
 it('fits an hour in the output budget without starving short clips', () => {
   expect(reviewBitrate(1261)).toBe(2400000);
@@ -82,6 +85,22 @@ describe('720p opt-in', () => {
     expect(readCopyOffer(file)?.label).toContain('timed out');
     expect(job.requested()).toBe(false);
     expect(terminate).toHaveBeenCalledOnce();
+  });
+  it('stops the native decoder on software recovery but keeps the unload guard until cancellation', () => {
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('requestAnimationFrame', vi.fn());
+    const file = { size: 8000000000 } as File;
+    const job = offerReviewCopy(file, grant)!;
+    readCopyOffer(file)?.action?.();
+    workers[0].onmessage?.({ data: { readFrames: true } });
+    const signal = vi.mocked(sendReviewFrames).mock.calls[0][2];
+    expect(signal.aborted).toBe(false);
+    job.finish();
+    workers[0].onmessage?.({ data: { software: true } });
+    expect(signal.aborted).toBe(true);
+    expect(unloadGuardCount()).toBe(1);
+    job.cancel();
+    expect(unloadGuardCount()).toBe(0);
   });
   it('distinguishes a rejected preview upload from an encoding failure', async () => {
     const file = { size: 8000000000 } as File;

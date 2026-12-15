@@ -9,7 +9,7 @@ import {
   Mp4OutputFormat,
   Output,
 } from 'mediabunny';
-import { encodeReviewFrames } from './review-native-encoder';
+import { encodeReviewFrames, NativePlaybackError } from './review-native-encoder';
 import { REVIEW_MAX_BYTES, reviewBitrate } from '@/lib/review-copy';
 
 // BlobSource reads ranges on demand. Fragmented MP4 lets the browser store
@@ -68,14 +68,14 @@ async function convert(file: File, software = false): Promise<void> {
     const needsHevcDecoder = (await video.getCodec()) === 'hevc' && !(await video.canDecode());
     if (!software && needsHevcDecoder && (!audio || copyAudio)) {
       try {
-        if (await encodeReviewFrames(output, audio, size, seconds, progress)) {
+        if (await encodeReviewFrames(output, video, audio, size, seconds, progress)) {
           finish();
           return;
         }
-      } catch {
+      } catch (error) {
         // A partial MP4 cannot be reused. Restart once with a clean muxer.
-        self.postMessage({ software: true });
         await output.cancel().catch(() => {});
+        if (!(error instanceof NativePlaybackError)) throw error;
         parts.length = 0;
         return convert(file, true);
       }

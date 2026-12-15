@@ -3,13 +3,17 @@ import {
   EncodedAudioPacketSource,
   EncodedPacketSink,
   type InputAudioTrack,
+  type InputVideoTrack,
   type Output,
 } from 'mediabunny';
+
+export class NativePlaybackError extends Error {}
 
 // The element owns the clock. Only accept a complete timeline, using media
 // timestamps rather than arrival time (which includes decode and IPC delay).
 export async function encodeReviewFrames(
   output: Output,
+  video: InputVideoTrack,
   audio: InputAudioTrack | null,
   size: { width: number; height: number; bitrate: number },
   seconds: number,
@@ -18,6 +22,11 @@ export async function encodeReviewFrames(
   const canvas = new OffscreenCanvas(size.width, size.height);
   const ctx = canvas.getContext('2d');
   if (!ctx) return false;
+  // A file may have trailing audio or a long still. Check the actual last
+  // video sample instead of assuming the container duration is a frame time.
+  const last = await new EncodedPacketSink(video).getPacket(Infinity, { metadataOnly: true });
+  if (!last || !Number.isFinite(last.timestamp)) return false;
+  const { timestamp: lastTime, duration: lastDuration } = last;
   const videoSource = new CanvasSource(canvas, {
     codec: 'avc',
     bitrate: size.bitrate,
@@ -30,7 +39,7 @@ export async function encodeReviewFrames(
   let packet = await packets?.next();
   let first = true;
   let previous = -1;
-  async function writeUntil(time: number) {
+  async function writeUntil(time: number, drainAudio = false) {
     if (previous < 0 || time <= previous) return;
     // Media timestamps can be sparse for stills and variable-rate footage.
     await videoSource.add(previous, time - previous);
@@ -40,7 +49,7 @@ export async function encodeReviewFrames(
       !packet.done &&
       audioSource &&
       decoderConfig &&
-      packet.value.timestamp < time
+      (drainAudio || packet.value.timestamp < time)
     ) {
       if (packet.value.timestamp >= 0) {
         await audioSource.add(packet.value, first ? { decoderConfig } : undefined);
@@ -59,17 +68,20 @@ export async function encodeReviewFrames(
           return;
         }
         if (data.end && previous >= 0) {
-          await writeUntil(Math.max(seconds, previous + 1 / 30));
+          if (lastTime - previous > 0.5)
+            throw new NativePlaybackError('Missing final video frames');
+          await writeUntil(Math.max(lastTime + lastDuration, previous + 1 / 30), true);
           if (audio && first) throw new Error('Missing audio');
           await output.finalize();
           resolve(true);
           return;
         }
-        if (!frame) throw new Error('Native video playback failed');
+        if (!frame) throw new NativePlaybackError('Native video playback failed');
         const time = frame.timestamp / 1e6;
-        if (!Number.isFinite(time) || time < 0) throw new Error('Invalid video timestamp');
+        if (!Number.isFinite(time) || time < 0)
+          throw new NativePlaybackError('Invalid video timestamp');
         if (previous < 0) {
-          if (time > 0.5) throw new Error('Missing start of video');
+          if (time > 0.5) throw new NativePlaybackError('Missing start of video');
           output.addVideoTrack(videoSource);
           if (audioSource) output.addAudioTrack(audioSource);
           await output.start();
