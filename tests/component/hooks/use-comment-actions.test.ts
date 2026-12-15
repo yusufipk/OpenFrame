@@ -22,6 +22,7 @@ const toastSuccess = vi.fn();
 
 vi.mock('sonner', () => ({
   toast: {
+    info: vi.fn(),
     error: (...args: unknown[]) => toastError(...args),
     success: (...args: unknown[]) => toastSuccess(...args),
   },
@@ -1381,5 +1382,38 @@ it('revokes thumbnails on unmount and restores the actual file on a retry', asyn
   } finally {
     create.mockRestore();
     revoke.mockRestore();
+  }
+});
+
+it('resumes only the throttled reply at reset and reuses the original submission key', async () => {
+  vi.useFakeTimers();
+  try {
+    const file = new File(['movie'], 'cut.mp4');
+    const reply = makeComment({ id: 'response', content: 'Check again' });
+    updateReview(file, { comments: [makeComment({ replies: [reply] })] });
+    expect(freezeReview(file)).toBeUndefined();
+    fetchMock
+      .mockResolvedValueOnce(ok({ data: { id: 'parent' } }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 429,
+          headers: { 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3) },
+        })
+      )
+      .mockResolvedValueOnce(ok({ data: { id: 'saved' } }));
+    await saveUploadThreads(file, 'vid1', { id: 'ver1', uploadedById: 'user1' });
+    finishReview(file, true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [, first, retry] = callsTo('/api/versions/ver1/comments', 'POST');
+    expect(bodyOf(retry)).toMatchObject({ parentId: 'parent', content: 'Check again' });
+    expect(retry[1].headers['x-openframe-upload-owner']).toBe('user1');
+    expect(retry[1].headers['x-openframe-note']).toMatch(/^[0-9a-f]{32}$/);
+    expect(retry[1].headers['x-openframe-note']).toBe(first[1].headers['x-openframe-note']);
+  } finally {
+    vi.useRealTimers();
   }
 });

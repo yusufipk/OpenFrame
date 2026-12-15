@@ -28,7 +28,7 @@ import {
   validateImageFile,
 } from '@/components/video-page/image-upload-utils';
 import { readReview, updateReview } from '@/lib/client/upload-review';
-import { stageAttachment } from '@/lib/client/upload-attachments';
+import { stageAttachment, releaseAttachments } from '@/lib/client/upload-attachments';
 import {
   MAX_UPLOAD_COMMENTS,
   MAX_UPLOAD_COMMENT_LENGTH,
@@ -691,8 +691,14 @@ export function useCommentActions({
   const submitCommentWithMedia = useCallback(async () => {
     if (!activeVersion) return;
 
-    if (uploadFile)
-      return handleAddComment(audioBlob ? localVoice(audioBlob, recordingTime) : undefined);
+    if (uploadFile) {
+      try {
+        await handleAddComment(audioBlob ? localVoice(audioBlob, recordingTime) : undefined);
+      } finally {
+        releaseAttachments(uploadFile, readReview(uploadFile)?.comments);
+      }
+      return;
+    }
     if (audioBlob && imageFiles.length === 0 && !commentText.trim()) {
       submitVoiceComment();
       return;
@@ -1113,11 +1119,17 @@ export function useCommentActions({
     async (parentId: string) => {
       if (!activeVersion) return;
 
-      if (uploadFile)
-        return handleReplyComment(
-          parentId,
-          replyAudioBlob ? localVoice(replyAudioBlob, replyRecordingTime) : undefined
-        );
+      if (uploadFile) {
+        try {
+          await handleReplyComment(
+            parentId,
+            replyAudioBlob ? localVoice(replyAudioBlob, replyRecordingTime) : undefined
+          );
+        } finally {
+          releaseAttachments(uploadFile, readReview(uploadFile)?.comments);
+        }
+        return;
+      }
       if (replyAudioBlob && replyImageFiles.length === 0 && !replyText.trim()) {
         submitVoiceReply(parentId);
         return;

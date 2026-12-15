@@ -67,6 +67,19 @@ export function commentBody(comment: CommentReply) {
   };
 }
 
+class UploadThrottled extends Error {
+  constructor(readonly delay: number) {
+    super('Waiting for upload quota');
+  }
+}
+function checkLimit(response: Response) {
+  if (response.status !== 429) return;
+  const reset = Number(response.headers.get('x-ratelimit-reset')) * 1000;
+  throw new UploadThrottled(
+    reset > Date.now() ? Math.min(reset - Date.now() + 1000, 61000) : 61000
+  );
+}
+
 // Attachments require a real video ID. Use the same permission and storage
 // checks as the saved player, and keep replies behind their saved parent.
 export async function postUploadThreads(
@@ -79,10 +92,19 @@ export async function postUploadThreads(
   const threads = comments.filter(needsVideo);
   if (!threads.length) return;
   const files = new Map(attachments.get(source));
-  const posted = new Map<string, string>();
+  const keys = new Map<CommentReply, string>();
+  const posted = new Map<CommentReply, string>();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const toastId = 'upload-comments-' + versionId;
+  let delayed = false;
+
   const uploaded = new Map<string, string>();
   const controller = new AbortController();
+  let release = beginUnloadGuard();
   const reset = () => {
+    if (delayed) toast.dismiss(toastId);
+    release();
+    clearTimeout(timer);
     files.clear();
     controller.abort();
   };
@@ -91,8 +113,7 @@ export async function postUploadThreads(
   const headers = { 'x-openframe-upload-owner': owner };
   const cleanup = () => {
     window.removeEventListener('openframe:reviews-cleared', reset);
-    files.clear();
-    controller.abort();
+    reset();
   };
   async function media(url: string, kind: 'image' | 'audio') {
     const known = uploaded.get(url);
@@ -103,19 +124,35 @@ export async function postUploadThreads(
     body.append(kind, file);
     body.append('videoId', videoId);
     const result = await fetch('/api/upload/' + kind, { method: 'POST', body, signal, headers });
+    checkLimit(result);
     const path = result.ok && (await result.json()).data?.url;
     if (!path) throw new Error('Attachment upload failed');
     uploaded.set(url, path);
     return path as string;
   }
-  async function post(note: CommentReply, parentId?: string) {
-    const known = posted.get(note.id);
+  async function post(note: CommentReply, parentId?: string, refresh = true): Promise<string> {
+    const known = posted.get(note);
     if (known) return known;
-    const imageUrls = await Promise.all(note.images.map((image) => media(image.url, 'image')));
+    if (!keys.has(note))
+      keys.set(
+        note,
+        Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) =>
+          n.toString(16).padStart(2, '0')
+        ).join('')
+      );
+    const results = await Promise.allSettled(note.images.map((image) => media(image.url, 'image')));
+    const imageUrls = results.map((item) => {
+      if (item.status === 'rejected') throw item.reason;
+      return item.value;
+    });
     const voiceUrl = note.voiceUrl ? await media(note.voiceUrl, 'audio') : undefined;
     const result = await fetch('/api/versions/' + encodeURIComponent(versionId) + '/comments', {
       method: 'POST',
-      headers: { ...headers, 'content-type': 'application/json' },
+      headers: {
+        ...headers,
+        'x-openframe-note': keys.get(note)!,
+        'content-type': 'application/json',
+      },
       signal,
       body: JSON.stringify({
         ...commentBody(note),
@@ -125,29 +162,55 @@ export async function postUploadThreads(
         voiceDuration: note.voiceDuration,
       }),
     });
+    checkLimit(result);
+    if (refresh && result.status === 400 && (voiceUrl || imageUrls.length)) {
+      const message = (await result.json().catch(() => null))?.error;
+      if (typeof message === 'string' && message.includes('upload expired')) {
+        for (const image of note.images) uploaded.delete(image.url);
+        if (note.voiceUrl) uploaded.delete(note.voiceUrl);
+        return post(note, parentId, false);
+      }
+    }
     const id = result.ok && (await result.json()).data?.id;
     if (!id) throw new Error('Comment could not be saved');
-    posted.set(note.id, id);
+    posted.set(note, id);
     return id as string;
   }
   async function submit() {
     if (signal.aborted) return;
-    const release = beginUnloadGuard();
     try {
       for (const thread of threads) {
         const id = await post(thread);
         for (const reply of thread.replies) await post(reply, id);
       }
+      if (delayed) {
+        delayed = false;
+        toast.success('Upload comments saved.', { id: toastId });
+      }
       cleanup();
-    } catch {
-      if (!signal.aborted)
-        toast.error('Video saved. Some comments could not be posted.', {
-          duration: Infinity,
-          action: { label: 'Retry', onClick: () => void submit() },
-          onDismiss: cleanup,
-        });
-    } finally {
+    } catch (error) {
+      if (signal.aborted) return;
+      delayed = true;
+      if (error instanceof UploadThrottled) {
+        toast.info('Saving remaining comments in this tab…', { id: toastId, duration: Infinity });
+        timer = setTimeout(() => void submit(), error.delay);
+        return;
+      }
       release();
+      toast.error('Video saved. Some comments could not be posted.', {
+        id: toastId,
+        duration: Infinity,
+        action: {
+          label: 'Retry',
+          onClick: () => {
+            if (!signal.aborted) {
+              release = beginUnloadGuard();
+              void submit();
+            }
+          },
+        },
+        onDismiss: cleanup,
+      });
     }
   }
   await submit();

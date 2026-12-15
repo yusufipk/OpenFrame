@@ -376,3 +376,35 @@ it('blocks a deferred attachment or reply when another editor takes over the ses
   expect(await db.comment.count({ where: { versionId: version.id } })).toBe(0);
   expect(r2Send).not.toHaveBeenCalled();
 });
+
+it('deduplicates a delayed note on the same version and ignores a removed upload tag', async () => {
+  const { owner, version } = await seedVersion();
+  signedInAs(owner);
+  await db.videoVersion.update({
+    where: { id: version.id },
+    data: { uploadedById: owner.id, duration: 10, providerId: 'r2' },
+  });
+  const submit = () =>
+    callRoute(
+      postComment,
+      apiRequest('/api/versions/' + version.id + '/comments', {
+        headers: {
+          'x-openframe-upload-owner': owner.id,
+          'x-openframe-note': '0123456789abcdef0123456789abcdef',
+        },
+        body: { content: 'Last frame', timestamp: 10.2, tagId: 'deleted' },
+      }),
+      { versionId: version.id }
+    );
+  const first = await submit();
+  expect(first.status).toBe(201);
+  const repeated = await submit();
+  expect(repeated.status).toBe(200);
+  expect((await readData(repeated)).id).toBe((await readData(first)).id);
+  expect(
+    await db.comment.findMany({
+      where: { versionId: version.id },
+      select: { content: true, tagId: true, timestamp: true },
+    })
+  ).toEqual([{ content: 'Last frame', tagId: null, timestamp: 10 }]);
+});
