@@ -22,6 +22,7 @@ describe('Bunny playback notifications', () => {
     vi.useFakeTimers();
     const controllers = Array.from({ length: 512 }, () => new AbortController());
     const pending = controllers.map((ctrl, i) => waitForBunny(String(i), ctrl.signal));
+    expect(await waitForBunny('overflow', controllers[0].signal)).toBe(false);
     const extra = waitForBunny('0', controllers[0].signal);
     notifyBunnyReady('0');
     expect(await extra).toBe(true);

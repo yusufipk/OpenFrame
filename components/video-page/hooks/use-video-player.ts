@@ -11,6 +11,7 @@ import {
   type RefObject,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
+import { isPendingBunnyStream } from '@/components/video-page/hooks/bunny-stream-status';
 import { forgetLocalReview, localReviewFile } from '@/lib/client/local-review';
 import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
@@ -57,8 +58,8 @@ import {
  */
 const SHORT_CLIP_ORIGINAL_MAX_SECONDS = 20;
 /**
- * Auto also leaves an original alone when it is bigger than this, whatever its length:
- * Safari decodes ProRes, so a 15 second 4K ProRes source would otherwise download whole.
+ * Prefer the stream over a large original when both are available. While Bunny
+ * is processing, the original can still serve as a temporary preview.
  */
 const AUTO_ORIGINAL_MAX_BYTES = 100 * 1024 * 1024;
 
@@ -92,7 +93,7 @@ interface UseVideoPlayerParams {
   /** Local looping is suspended in Live Review because it is not a shared playback action. */
   loopDisabled?: boolean;
   /**
-   * Whether Auto may open short clips on the uploaded original. Off where the viewer may
+   * Whether Auto may open the uploaded original. Off where the viewer may
    * not download the project's media: the original as the <video> source is one
    * "Save video as" away from a download.
    */
@@ -583,6 +584,7 @@ export function useVideoPlayer({
           });
           return true;
         };
+        let previewFailed = false;
         const waitForStream = () => {
           if (destroyed || sourceMode === 'preview' || !activeVersionId) return;
           sourceMode = 'preview';
@@ -609,9 +611,18 @@ export function useVideoPlayer({
             retrying: retryAttempt > 0,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
-            onLocal: (active) => {
-              setIsLocalPreview(active);
-              if (!active) setIsReady(false);
+            originalUrl:
+              autoOriginalAllowed && !previewFailed && bunnyOriginalUrl
+                ? currentOriginalUrl()
+                : undefined,
+            onSource: (source) => {
+              setIsLocalPreview(source === 'local');
+              setAutoPlaysOriginal(source === 'original');
+              if (!source) {
+                // A remote copy of an undecodable upload contains the same bytes.
+                previewFailed = true;
+                setIsReady(false);
+              }
             },
             onReady: () => {
               if (destroyed) return;
@@ -624,6 +635,7 @@ export function useVideoPlayer({
               stopPreview?.();
               stopPreview = undefined;
               setIsLocalPreview(false);
+              setAutoPlaysOriginal(false);
               setVideoDuration(0);
               cachedDuration = 0;
               setIsReady(false);
@@ -886,7 +898,7 @@ export function useVideoPlayer({
             hlsRef.current = hls;
             hls.attachMedia(videoEl);
 
-            hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+            hls.once(Hls.Events.MEDIA_ATTACHED, () => {
               if (!destroyed && hlsInstance === hls) {
                 hls.loadSource(
                   retryAttempt ? getRetryUrl(currentPlaylistUrl()) : currentPlaylistUrl()
@@ -904,30 +916,8 @@ export function useVideoPlayer({
 
             hls.on(Hls.Events.ERROR, (_, data) => {
               if (destroyed || hlsInstance !== hls) return;
-              const responseCode = (data as { response?: { code?: number } }).response?.code;
-              const isManifestLoadFailure =
-                data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-                data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
-              const hasProcessingLikeStatus =
-                responseCode === undefined ||
-                responseCode === 0 ||
-                responseCode === 403 ||
-                responseCode === 404 ||
-                responseCode === 423 ||
-                responseCode === 429 ||
-                responseCode === 503;
-              const isLikelyProcessing = isManifestLoadFailure && hasProcessingLikeStatus;
-              const isNetworkPreMetadataProcessing =
-                data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-                hasProcessingLikeStatus &&
-                videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-              const isUnknownPreMetadataProcessing =
-                !data.details && !data.type && videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-              if (
-                isLikelyProcessing ||
-                isNetworkPreMetadataProcessing ||
-                isUnknownPreMetadataProcessing
-              ) {
+              const responseCode = data.response?.code;
+              if (isPendingBunnyStream(data, videoEl)) {
                 // A 403 here is either a video still encoding or a grant that expired
                 // before playback started (a tab left open overnight). Ask for a fresh
                 // grant; the hook throttles this, and the retries pick it up.
@@ -974,6 +964,7 @@ export function useVideoPlayer({
               wasPlaying: !videoEl.paused,
             };
           }
+          if (reason !== 'switch') previewFailed = true;
           if (reason === 'decode' && !isAutoOriginal) {
             originalDecodeFailedRef.current = true;
             // Once per page: a remembered Original that never decodes here (ProRes in
@@ -994,8 +985,7 @@ export function useVideoPlayer({
         };
         bunnySwitchToHlsRef.current = leaveOriginalForHls;
 
-        // Auto and a remembered Original both need a size check. Only an
-        // explicit choice on this version can open an oversized original.
+        // Try HLS first for oversized originals unless explicitly selected.
         const startAutoOriginal = () => {
           fetch(currentOriginalUrl(), { method: 'HEAD' })
             .then((response) =>

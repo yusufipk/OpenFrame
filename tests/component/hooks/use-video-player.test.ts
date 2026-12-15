@@ -249,6 +249,42 @@ describe('local Bunny upload handoff', () => {
     expect(result.current.selectedQualityLevel).toBe(-1);
   });
   it.each([true, false])(
+    'uses the original during processing only when allowed=%s',
+    async (allowed) => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async (url: string) =>
+          url.includes('wait=ready')
+            ? Response.json({ data: { listening: false } })
+            : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+        )
+      );
+      onTestFinished(() => {
+        vi.unstubAllGlobals();
+      });
+      const { video, result } = renderPlayer({
+        autoOriginalAllowed: allowed,
+        activeVersion: { ...makeVersion(), providerId: 'bunny', duration: 1261 },
+        activeProviderId: 'bunny',
+        embedUrl: 'https://example.org/v/playlist.m3u8',
+      });
+      video.readyState = 0;
+      act(() => video.fire('error'));
+      expect(video.src.includes('/original')).toBe(allowed);
+      expect(result.current.autoPlaysOriginal).toBe(allowed);
+      if (allowed) {
+        act(() => video.fire('error'));
+        expect(result.current.autoPlaysOriginal).toBe(false);
+      }
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(4000);
+      });
+      expect(video.src).toContain('/playlist.m3u8?retry=');
+      act(() => video.fire('error'));
+      expect(video.src).not.toContain('/original');
+    }
+  );
+  it.each([true, false])(
     'keeps the playhead and paused=%s after a ready callback',
     async (paused) => {
       const file = new File(['video'], 'review.mp4');
@@ -287,6 +323,7 @@ describe('local Bunny upload handoff', () => {
       });
       expect(video.src).toBe(`blob:${window.location.origin}/local-cut`);
       expect(result.current.isLocalPreview).toBe(true);
+      expect(localReviewFile('ver1')).toBe(file);
       video.currentTime = 23.75;
       if (!paused) startPlayback(video);
       await act(async () => {
@@ -297,6 +334,32 @@ describe('local Bunny upload handoff', () => {
       });
       expect(video.src).toContain('/v/playlist.m3u8');
       expect(result.current.isLocalPreview).toBe(false);
+      expect(localReviewFile('ver1')).toBe(file);
+      video.currentTime = 0;
+      video.paused = true;
+      video.readyState = 0;
+      // A readable master can still point at a missing rendition.
+      vi.mocked(fetch).mockImplementation(async (url) =>
+        String(url).includes('wait=ready')
+          ? Response.json({ data: { listening: false } })
+          : new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8')
+      );
+      act(() => video.fire('error'));
+      expect(video.src).toBe('blob:' + window.location.origin + '/local-cut');
+      expect(result.current.isLocalPreview).toBe(true);
+      video.readyState = 2;
+      act(() => video.fire('loadedmetadata'));
+      expect(video.currentTime).toBe(23.75);
+      expect(video.paused).toBe(paused);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3999);
+      });
+      expect(result.current.isLocalPreview).toBe(true);
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1);
+      });
+      expect(video.src).toContain('/v/playlist.m3u8');
+      expect(localReviewFile('ver1')).toBe(file);
       video.currentTime = 0;
       video.paused = true;
       act(() => video.fire('loadedmetadata'));

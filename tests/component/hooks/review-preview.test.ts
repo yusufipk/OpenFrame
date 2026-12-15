@@ -12,7 +12,7 @@ describe('review preview', () => {
   const file = new File(['video'], 'cut.mov');
   const manifest = 'https://example.org/playlist.m3u8';
   const onReady = vi.fn();
-  const onLocal = vi.fn();
+  const onSource = vi.fn();
   let stop: (() => void) | undefined;
   let ready = false;
   beforeEach(() => {
@@ -54,7 +54,7 @@ describe('review preview', () => {
       versionId,
       playlist: () => manifest,
       refresh: vi.fn(),
-      onLocal,
+      onSource,
       onReady,
     });
     return video;
@@ -90,7 +90,7 @@ describe('review preview', () => {
     open('v1');
     await vi.advanceTimersByTimeAsync(0);
     expect(localReviewFile('v1')).toBeUndefined();
-    expect(onLocal).not.toHaveBeenCalled();
+    expect(onSource).not.toHaveBeenCalled();
     expect(onReady).toHaveBeenCalledOnce();
   });
 
@@ -127,7 +127,7 @@ describe('review preview', () => {
     video.dispatchEvent(new Event('loadedmetadata'));
     await vi.advanceTimersByTimeAsync(0);
     expect(video.getAttribute('src')).toBeNull();
-    expect(onLocal).toHaveBeenLastCalledWith(false);
+    expect(onSource).toHaveBeenLastCalledWith(null);
     expect(onReady).not.toHaveBeenCalled();
     ready = true;
     await vi.advanceTimersByTimeAsync(8000);
@@ -153,12 +153,12 @@ describe('review preview', () => {
       versionId: 'v1',
       playlist: () => manifest,
       refresh,
-      onLocal,
+      onSource,
       onReady,
     });
-    await vi.advanceTimersByTimeAsync(8000);
+    await vi.advanceTimersByTimeAsync(5);
     expect(refresh).toHaveBeenCalledOnce();
-    expect(count).toBeGreaterThanOrEqual(2);
+    expect(count).toBe(2);
     expect(onReady).not.toHaveBeenCalled();
     expect(video.src).toBe(`blob:${window.location.origin}/local`);
     video.dispatchEvent(new Event('error'));
@@ -182,7 +182,7 @@ describe('review preview', () => {
     finish(new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8'));
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).not.toHaveBeenCalled();
-    expect(onLocal).not.toHaveBeenCalled();
+    expect(onSource).not.toHaveBeenCalled();
     expect(video.getAttribute('src')).toBeNull();
     expect(localReviewFile('v1')).toBe(file);
   });

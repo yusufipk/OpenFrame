@@ -12,6 +12,7 @@ import {
   useState,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
+import { isPendingBunnyStream } from '@/components/video-page/hooks/bunny-stream-status';
 import { Loader2, Pause, Play } from 'lucide-react';
 import {
   enterPreviewFullscreen,
@@ -400,9 +401,8 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
         hlsRef.current = hls;
         hls.attachMedia(videoEl);
 
-        hls.on(Hls.Events.MEDIA_ATTACHED, () => {
+        hls.once(Hls.Events.MEDIA_ATTACHED, () => {
           if (!destroyed) {
-            // A re-attach after a token refresh lands here too, so read the latest.
             hls.loadSource(currentPlaylistUrl() ?? playlistUrl);
           }
         });
@@ -419,31 +419,8 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
 
         hls.on(Hls.Events.ERROR, (_, data) => {
           if (destroyed) return;
-          const responseCode = (data as { response?: { code?: number } }).response?.code;
-          const isManifestLoadFailure =
-            data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
-            data.details === Hls.ErrorDetails.MANIFEST_LOAD_TIMEOUT;
-          const hasProcessingLikeStatus =
-            responseCode === undefined ||
-            responseCode === 0 ||
-            responseCode === 403 ||
-            responseCode === 404 ||
-            responseCode === 423 ||
-            responseCode === 429 ||
-            responseCode === 503;
-          const isLikelyProcessing = isManifestLoadFailure && hasProcessingLikeStatus;
-          const isNetworkPreMetadataProcessing =
-            data.type === Hls.ErrorTypes.NETWORK_ERROR &&
-            hasProcessingLikeStatus &&
-            videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-          const isUnknownPreMetadataProcessing =
-            !data.details && !data.type && videoEl.readyState < HTMLMediaElement.HAVE_METADATA;
-
-          if (
-            isLikelyProcessing ||
-            isNetworkPreMetadataProcessing ||
-            isUnknownPreMetadataProcessing
-          ) {
+          const responseCode = data.response?.code;
+          if (isPendingBunnyStream(data, videoEl)) {
             // Either still encoding or a grant that expired before playback started;
             // the hook throttles the refresh and the retries pick it up.
             if (responseCode === 403) void bunnyPlaybackRef.current.refresh();

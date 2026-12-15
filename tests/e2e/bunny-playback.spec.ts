@@ -67,8 +67,7 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
     const url = new URL(route.request().url());
     const prefix = `/${providerVideoId}/`;
     if (!url.pathname.startsWith(prefix)) {
-      await route.fulfill({ status: 404, body: '' });
-      return;
+      return route.fallback();
     }
     const rest = url.pathname.slice(prefix.length);
     const method = route.request().method();
@@ -97,6 +96,22 @@ async function serveBunnyCdn(page: Page, providerVideoId: string, original: Orig
           status: 200,
           headers: { ...headers, 'content-length': String(size) },
           contentType,
+        });
+        return;
+      }
+      const range = route.request().headers().range?.match(/^bytes=(\d+)-(\d*)$/);
+      if (original === 'huge' && range) {
+        const start = Number(range[1]);
+        const end = range[2] ? Math.min(Number(range[2]), body.length - 1) : body.length - 1;
+        await route.fulfill({
+          status: 206,
+          headers: {
+            ...headers,
+            'accept-ranges': 'bytes',
+            'content-range': 'bytes ' + start + '-' + end + '/' + body.length,
+          },
+          contentType,
+          body: body.subarray(start, end + 1),
         });
         return;
       }
@@ -170,26 +185,38 @@ test('compare retries both missing playlists without loading either original', a
     originalUrl: 'https://iframe.mediadelivery.net/embed/1/' + second,
     isActive: false,
   });
-  const requests: string[] = [];
-  await page.route(CDN_ORIGIN + '/**', async (route) => {
-    requests.push(new URL(route.request().url()).pathname);
-    await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
+  const firstRequests = await serveBunnyCdn(page, seeded.providerVideoId, 'huge');
+  const secondRequests = await serveBunnyCdn(page, second, 'huge');
+  const initial: string[] = [];
+  await page.addInitScript(() => {
+    // Exercise the MSE player even on Chromium builds that support native HLS.
+    const original = HTMLMediaElement.prototype.canPlayType;
+    HTMLMediaElement.prototype.canPlayType = function (type) {
+      return type.includes('mpegurl') ? '' : original.call(this, type);
+    };
+  });
+  await page.route('**/playlist.m3u8*', async (route) => {
+    const url = new URL(route.request().url());
+    if (url.searchParams.has('retry')) return route.fallback();
+    initial.push(url.pathname);
+    const empty = url.pathname.startsWith('/' + second + '/');
+    await route.fulfill({
+      status: empty ? 200 : 404,
+      headers: { 'access-control-allow-origin': '*' },
+      body: empty ? '#EXTM3U' : '',
+    });
   });
   await page.goto('/projects/' + seeded.project.id + '/videos/' + seeded.videoId + '/compare');
-  await expect
-    .poll(
-      () =>
-        requests.some((p) => p.endsWith('/original')) ||
-        [seeded.providerVideoId, second].every(
-          (id) => requests.filter((p) => p === '/' + id + '/playlist.m3u8').length >= 2
-        ),
-      { timeout: 20000 }
-    )
-    .toBe(true);
-  expect(requests.filter((p) => p.endsWith('/original'))).toEqual([]);
+  for (const requests of [firstRequests, secondRequests]) {
+    await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).not.toBeNull();
+    expect(requests).not.toContain('original');
+  }
+  expect(initial.sort()).toEqual(
+    [seeded.providerVideoId, second].map((id) => '/' + id + '/playlist.m3u8').sort()
+  );
 });
 
-test('a missing playlist never starts a huge download and recovers in the same tab', async ({
+test('a missing playlist opens a huge original and switches at the same playhead', async ({
   page,
   seed,
   seededUser,
@@ -204,14 +231,27 @@ test('a missing playlist never starts a huge download and recovers in the same t
     await route.fulfill({ status: 404, headers: { 'access-control-allow-origin': '*' }, body: '' });
   });
   await openVideo(page, seeded.project.id, seeded.videoId);
-  await expect.poll(() => misses).toBeGreaterThan(0);
+  await expect.poll(() => videoSource(page), { timeout: 10000 }).toContain('/original');
+  expect(misses).toBeGreaterThan(0);
+  expect(requests).toContain('HEAD original');
+  await expect(qualityButton(page)).toHaveText('Quality Auto (Original)');
+  const video = page.locator('video');
   await expect
-    .poll(() => requests.includes('original') || misses > 1, { timeout: 20000 })
-    .toBe(true);
-  expect(requests).not.toContain('original');
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).readyState))
+    .toBeGreaterThan(0);
+  await video.evaluate((el) => {
+    (el as HTMLVideoElement).currentTime = 1.2;
+  });
+  await expect
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
+    .toBeCloseTo(1.2, 1);
   ready = true;
   await expect.poll(() => firstSegmentRendition(requests), { timeout: 20000 }).toBe('1080p');
-  expect(requests).not.toContain('original');
+  await expect
+    .poll(() => video.evaluate((el) => (el as HTMLVideoElement).currentTime))
+    .toBeCloseTo(1.2, 1);
+  await expect(qualityButton(page)).toHaveText('Quality Auto');
+  expect(requests.filter((r) => r === 'original')).toHaveLength(1);
 });
 
 for (const source of ['original', 'hls'] as const) {
@@ -429,9 +469,19 @@ test('a member who may not download gets the renditions, even with Original reme
     });
     const requests = await serveBunnyCdn(memberPage, seeded.providerVideoId, 'short');
 
+    let empty = 0;
+    await memberPage.route('**/playlist.m3u8*', async (route) => {
+      if (new URL(route.request().url()).searchParams.has('retry')) return route.fallback();
+      empty++;
+      await route.fulfill({
+        status: 200,
+        headers: { 'access-control-allow-origin': '*' },
+        body: '#EXTM3U',
+      });
+    });
     await openVideo(memberPage, seeded.project.id, seeded.videoId);
-
-    await expect.poll(() => firstSegmentRendition(requests)).toBe('1080p');
+    await expect.poll(() => firstSegmentRendition(requests), { timeout: 15000 }).toBe('1080p');
+    expect(empty).toBeGreaterThan(0);
     expect(requests).not.toContain('original');
     await expect(qualityButton(memberPage)).toHaveText('Quality Auto');
   } finally {

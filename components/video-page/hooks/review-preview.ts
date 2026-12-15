@@ -8,7 +8,8 @@ export function startReviewPreview({
   retrying = false,
   playlist,
   refresh,
-  onLocal,
+  originalUrl,
+  onSource,
   onReady,
 }: {
   video: HTMLVideoElement;
@@ -16,11 +17,13 @@ export function startReviewPreview({
   retrying?: boolean;
   playlist: () => string;
   refresh: () => void;
-  onLocal: (playing: boolean) => void;
+  originalUrl?: string;
+  onSource: (source: 'local' | 'original' | null) => void;
   onReady: () => void;
 }) {
   const file = localReviewFile(versionId);
-  let url = file && localVideoUrl(file);
+  const blob = file && localVideoUrl(file);
+  let url = file ? blob : originalUrl;
   if (file && !url) forgetLocalReview(versionId);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
@@ -30,24 +33,24 @@ export function startReviewPreview({
   const { signal } = controller;
 
   function release() {
-    if (url) URL.revokeObjectURL(url);
+    if (url && blob) URL.revokeObjectURL(blob);
     url = undefined;
   }
 
   function failed() {
     if (!url) return;
-    forgetLocalReview(versionId);
+    if (blob) forgetLocalReview(versionId);
     release();
     video.removeAttribute('src');
     video.load();
-    onLocal(false);
+    onSource(null);
   }
 
   function checkPicture() {
     if (!video.videoWidth || !video.videoHeight) failed();
   }
 
-  // Never detach a working local source on a notification alone. A CDN edge
+  // Never detach a working preview on a notification alone. A CDN edge
   // can still return a cached 404 after the first resolution finishes.
   async function probe() {
     if (signal.aborted) return;
@@ -93,7 +96,7 @@ export function startReviewPreview({
   video.addEventListener('loadedmetadata', checkPicture);
   video.addEventListener('error', failed);
   if (url) {
-    onLocal(true);
+    onSource(blob ? 'local' : 'original');
     video.src = url;
     video.load();
   }
