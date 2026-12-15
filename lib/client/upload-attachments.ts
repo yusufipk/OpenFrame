@@ -99,9 +99,9 @@ export async function postUploadThreads(
   let delayed = false;
   let throttles = 0;
   // Sonner merges updates with the old notification, including its handlers.
-  const statusToast = { id: toastId, duration: 5000, action: undefined, onDismiss: undefined };
+  const statusToast = { id: toastId, action: undefined, onDismiss: undefined };
   function showPending() {
-    toast.info('Saving remaining comments in this tab…', statusToast);
+    toast.info('Saving remaining comments in this tab…', { ...statusToast, duration: Infinity });
   }
 
   const uploaded = new Map<string, string>();
@@ -192,7 +192,7 @@ export async function postUploadThreads(
       }
       if (delayed) {
         delayed = false;
-        toast.success('Upload comments saved.', statusToast);
+        toast.success('Upload comments saved.', { ...statusToast, duration: 5000 });
       }
       cleanup();
     } catch (error) {
@@ -223,7 +223,9 @@ export async function postUploadThreads(
           },
         },
         onDismiss: () => {
-          if (waitingForRetry) cleanup();
+          if (!waitingForRetry || signal.aborted) return;
+          waitingForRetry = false;
+          cleanup();
         },
       });
     }

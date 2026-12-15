@@ -321,7 +321,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         };
       }
 
-      // Direct uploads store the duration rounded to whole seconds.
+      // R2 rounds duration at upload. For Bunny the player syncs rounded seconds later.
       if (
         uploadId &&
         maxTimestamp !== null &&

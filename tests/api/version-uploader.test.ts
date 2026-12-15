@@ -386,7 +386,7 @@ it.each(['r2', 'bunny'])(
       where: { id: version.id },
       data: { uploadedById: owner.id, duration: 10, providerId },
     });
-    const submit = () =>
+    const submit = (timestamp = 10.5) =>
       callRoute(
         postComment,
         apiRequest('/api/versions/' + version.id + '/comments', {
@@ -394,10 +394,12 @@ it.each(['r2', 'bunny'])(
             'x-openframe-upload-owner': owner.id,
             'x-openframe-note': '0123456789abcdef0123456789abcdef',
           },
-          body: { content: 'Last frame', timestamp: 10.2, tagId: 'deleted' },
+          body: { content: 'Last frame', timestamp, tagId: 'deleted' },
         }),
         { versionId: version.id }
       );
+    expect((await submit(10.51)).status).toBe(400);
+    expect(await db.comment.count({ where: { versionId: version.id } })).toBe(0);
     const first = await submit();
     expect(first.status).toBe(201);
     const repeated = await submit();
