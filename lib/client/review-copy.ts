@@ -147,7 +147,14 @@ export function offerReviewCopy(file: File, grant: Grant) {
               '%' +
               (usingFrames ? ' · Keep this tab visible' : '')
           );
-        else if (data.code === 'codec') failed('This browser cannot convert this file to 720p.');
+        else if (data.code === 'video-encoder')
+          failed('This browser cannot encode H.264 or VP9 video.');
+        else if (data.code === 'audio-encoder')
+          failed('This browser cannot encode AAC or Opus audio.');
+        else if (data.code === 'input') failed('This browser cannot decode the source video.');
+        else if (data.code === 'track')
+          failed('The 720p preview could not include all required tracks.');
+        else if (data.code === 'codec') failed('The browser rejected the 720p codec settings.');
         else if (data.code === 'size') failed('The 720p preview exceeds the size limit.');
         else if (data.code === 'frames') failed('Playback skipped frames during 720p conversion.');
         else failed();

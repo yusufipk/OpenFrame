@@ -829,6 +829,7 @@ export default function NewVideoPageClient({
 
             {isUploadingFile && (
               <LocalUploadPreview
+                projectId={projectId}
                 file={uploadingFile && !isImageFile(uploadingFile) ? uploadingFile : null}
                 progress={uploadProgress}
               />

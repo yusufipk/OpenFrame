@@ -197,6 +197,7 @@ export const CommentComposer = memo(function CommentComposer({
                 size="sm"
                 variant={hasCommentRange ? 'default' : 'outline'}
                 className="h-7 text-xs"
+                disabled={disabled}
                 onClick={toggleCommentRangeSelection}
               >
                 {rangeButtonLabel}
@@ -222,7 +223,7 @@ export const CommentComposer = memo(function CommentComposer({
           <Button
             size="sm"
             onClick={submitCommentWithMedia}
-            disabled={isUploadingAudio || isUploadingImage}
+            disabled={disabled || isUploadingAudio || isUploadingImage}
             className="w-full"
           >
             {isUploadingAudio || isUploadingImage ? (
@@ -256,36 +257,35 @@ export const CommentComposer = memo(function CommentComposer({
             </div>
           )}
           <ImageAttachmentStrip files={imageFiles} onRemoveFile={removeImageFile} />
-          {!uploading && (
-            <div className="mb-2 flex items-center gap-1 flex-wrap">
-              {!isImage && (
-                <Button
-                  size="sm"
-                  variant={hasCommentRange ? 'default' : 'outline'}
-                  className="h-7 text-xs"
-                  onClick={toggleCommentRangeSelection}
-                >
-                  {rangeButtonLabel}
-                </Button>
-              )}
-              {liveDrawingControls}
-              {!isImage && commentRangeLabel && (
-                <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground tabular-nums">
-                  {commentRangeLabel}
-                </span>
-              )}
-              {!isImage && hasCommentRange && (
-                <Button
-                  size="sm"
-                  variant="ghost"
-                  className="h-7 text-xs"
-                  onClick={clearCommentRangeSelection}
-                >
-                  Clear
-                </Button>
-              )}
-            </div>
-          )}
+          <div className="mb-2 flex items-center gap-1 flex-wrap">
+            {!isImage && (
+              <Button
+                size="sm"
+                variant={hasCommentRange ? 'default' : 'outline'}
+                className="h-7 text-xs"
+                disabled={disabled}
+                onClick={toggleCommentRangeSelection}
+              >
+                {rangeButtonLabel}
+              </Button>
+            )}
+            {liveDrawingControls}
+            {!isImage && commentRangeLabel && (
+              <span className="rounded-md border px-2 py-1 text-xs text-muted-foreground tabular-nums">
+                {commentRangeLabel}
+              </span>
+            )}
+            {!isImage && hasCommentRange && (
+              <Button
+                size="sm"
+                variant="ghost"
+                className="h-7 text-xs"
+                onClick={clearCommentRangeSelection}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
           <div
             className="flex flex-col gap-2 lg:flex-row lg:items-stretch"
             onFocus={uploading ? pauseVideoForAnnotation : undefined}
@@ -306,17 +306,20 @@ export const CommentComposer = memo(function CommentComposer({
                     handleAddComment();
                   }
                 }}
-                onPaste={uploading ? undefined : handlePaste}
+                onPaste={handlePaste}
               />
             </div>
             <div className="flex flex-row-reverse gap-1 self-end lg:flex-col">
               <Button
                 size="icon"
                 aria-label="Add comment"
-                onClick={handleAddComment}
+                onClick={() => handleAddComment()}
                 disabled={
                   disabled ||
-                  (!commentText.trim() && imageFiles.length === 0 && !annotationStrokes) ||
+                  (!commentText.trim() &&
+                    imageFiles.length === 0 &&
+                    !annotationStrokes &&
+                    !isAnnotating) ||
                   isSubmittingComment ||
                   isUploadingImage
                 }
@@ -327,106 +330,96 @@ export const CommentComposer = memo(function CommentComposer({
                   <Send className="h-4 w-4" />
                 )}
               </Button>
-              {!uploading && (
-                <>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    onClick={startRecording}
-                    title="Record voice comment"
-                  >
-                    <Mic className="h-4 w-4" />
-                  </Button>
-                  <Button
-                    size="icon"
-                    variant="outline"
-                    onClick={() => imageInputRef.current?.click()}
-                    disabled={imageFiles.length >= MAX_COMMENT_IMAGES}
-                    title={`Attach images (up to ${MAX_COMMENT_IMAGES})`}
-                  >
-                    <ImageIcon className="h-4 w-4" />
-                  </Button>
-                  {!liveReviewActive && (
-                    <Button
-                      size="icon"
-                      variant={annotationStrokes ? 'default' : 'outline'}
-                      className={annotationStrokes ? 'bg-violet-500 hover:bg-violet-600' : ''}
-                      onClick={() => {
-                        if (isAnnotating) return;
-                        pauseVideoForAnnotation();
-                        setIsAnnotating(true);
-                      }}
-                      title={
-                        annotationStrokes
-                          ? 'Annotation added ✓ (click to redraw)'
-                          : isImage
-                            ? 'Draw annotation on image'
-                            : 'Draw annotation on video'
-                      }
-                    >
-                      <Pencil className="h-4 w-4" />
+
+              <Button
+                size="icon"
+                variant="outline"
+                disabled={disabled}
+                onClick={startRecording}
+                title="Record voice comment"
+              >
+                <Mic className="h-4 w-4" />
+              </Button>
+              <Button
+                size="icon"
+                variant="outline"
+                onClick={() => imageInputRef.current?.click()}
+                disabled={disabled || imageFiles.length >= MAX_COMMENT_IMAGES}
+                title={`Attach images (up to ${MAX_COMMENT_IMAGES})`}
+              >
+                <ImageIcon className="h-4 w-4" />
+              </Button>
+              {!liveReviewActive && (
+                <Button
+                  size="icon"
+                  variant={annotationStrokes ? 'default' : 'outline'}
+                  className={annotationStrokes ? 'bg-violet-500 hover:bg-violet-600' : ''}
+                  onClick={() => {
+                    if (isAnnotating) return;
+                    pauseVideoForAnnotation();
+                    setIsAnnotating(true);
+                  }}
+                  disabled={disabled}
+                  title={
+                    annotationStrokes
+                      ? 'Annotation added ✓ (click to redraw)'
+                      : isImage
+                        ? 'Draw annotation on image'
+                        : 'Draw annotation on video'
+                  }
+                >
+                  <Pencil className="h-4 w-4" />
+                </Button>
+              )}
+              <input
+                type="file"
+                accept="image/*"
+                multiple
+                className="hidden"
+                ref={imageInputRef}
+                onChange={handleImageSelect}
+              />
+              {availableTags.length > 0 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger asChild>
+                    <Button size="icon" variant="outline" title="Select tag">
+                      <Tag
+                        className="h-4 w-4"
+                        fill={availableTags.find((t) => t.id === selectedTagId)?.color ?? 'none'}
+                      />
                     </Button>
-                  )}
-                  <input
-                    type="file"
-                    accept="image/*"
-                    multiple
-                    className="hidden"
-                    ref={imageInputRef}
-                    onChange={handleImageSelect}
-                  />
-                  {availableTags.length > 0 && (
-                    <DropdownMenu>
-                      <DropdownMenuTrigger asChild>
-                        <Button
-                          size="icon"
-                          variant={selectedTagId ? 'default' : 'outline'}
-                          title="Select tag"
-                          style={
-                            selectedTagId
-                              ? {
-                                  backgroundColor: availableTags.find((t) => t.id === selectedTagId)
-                                    ?.color,
-                                }
-                              : undefined
-                          }
-                        >
-                          <Tag className="h-4 w-4" />
-                        </Button>
-                      </DropdownMenuTrigger>
-                      <DropdownMenuContent align="end">
-                        {availableTags.map((tag) => (
-                          <DropdownMenuItem
-                            key={tag.id}
-                            onClick={() => setSelectedTagId(tag.id)}
-                            className="gap-2"
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="end">
+                    {availableTags.map((tag) => (
+                      <DropdownMenuItem
+                        key={tag.id}
+                        onClick={() => setSelectedTagId(tag.id)}
+                        className="gap-2"
+                      >
+                        <span
+                          className="w-3 h-3 rounded-full shrink-0"
+                          style={{ backgroundColor: tag.color }}
+                        />
+                        {tag.name}
+                        {selectedTagId === tag.id && <span className="ml-auto">✓</span>}
+                      </DropdownMenuItem>
+                    ))}
+                    {canManageTags && (
+                      <>
+                        <DropdownMenuSeparator />
+                        <DropdownMenuItem asChild>
+                          <Link
+                            href={`/projects/${projectId}/settings#comment-tags`}
+                            className="gap-2 text-muted-foreground"
                           >
-                            <span
-                              className="w-3 h-3 rounded-full shrink-0"
-                              style={{ backgroundColor: tag.color }}
-                            />
-                            {tag.name}
-                            {selectedTagId === tag.id && <span className="ml-auto">✓</span>}
-                          </DropdownMenuItem>
-                        ))}
-                        {canManageTags && (
-                          <>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuItem asChild>
-                              <Link
-                                href={`/projects/${projectId}/settings#comment-tags`}
-                                className="gap-2 text-muted-foreground"
-                              >
-                                <Tag className="h-3 w-3" />
-                                Manage Tags
-                              </Link>
-                            </DropdownMenuItem>
-                          </>
-                        )}
-                      </DropdownMenuContent>
-                    </DropdownMenu>
-                  )}
-                </>
+                            <Tag className="h-3 w-3" />
+                            Manage Tags
+                          </Link>
+                        </DropdownMenuItem>
+                      </>
+                    )}
+                  </DropdownMenuContent>
+                </DropdownMenu>
               )}
             </div>
           </div>

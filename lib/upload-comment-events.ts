@@ -21,7 +21,9 @@ export async function announceUploadComments(
     videoTitle: video.title,
     commentAuthor: actor.name || 'Someone',
     commentText:
-      comments.length === 1 ? first.content : comments.length + ' comments on the new upload',
+      comments.length === 1
+        ? first.content || 'Drawing'
+        : comments.length + ' comments on the new upload',
     timestamp: formatTimestamp(first.timestamp),
     mediaType: 'VIDEO',
     url: (process.env.NEXTAUTH_URL || '') + '/watch/' + video.id,

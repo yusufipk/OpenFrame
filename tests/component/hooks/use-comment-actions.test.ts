@@ -1,6 +1,18 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { useState, type ChangeEvent, type ClipboardEvent } from 'react';
 import { act, renderHook, type RenderHookResult } from '@testing-library/react';
+import {
+  finishReview,
+  freezeReview,
+  readReview,
+  saveUploadThreads,
+  updateReview,
+} from '@/lib/client/upload-review';
+import {
+  stageAttachment,
+  suspendAttachments,
+  resumeAttachments,
+} from '@/lib/client/upload-attachments';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import type { Comment, CommentTag, VideoData } from '@/components/video-page/types';
 import { buildLiveWebm, readWebmDuration } from '../../helpers/webm-fixture';
@@ -10,6 +22,7 @@ const toastSuccess = vi.fn();
 
 vi.mock('sonner', () => ({
   toast: {
+    info: vi.fn(),
     error: (...args: unknown[]) => toastError(...args),
     success: (...args: unknown[]) => toastSuccess(...args),
   },
@@ -1177,7 +1190,10 @@ describe('useCommentActions voice recording', () => {
     ondataavailable: ((event: { data: Blob }) => void) | null = null;
     onstop: (() => void) | null = null;
 
-    constructor(_stream: unknown, options: { mimeType: string }) {
+    constructor(
+      readonly stream: unknown,
+      options: { mimeType: string }
+    ) {
       this.mimeType = options.mimeType;
       recorders.push(this);
     }
@@ -1216,6 +1232,39 @@ describe('useCommentActions voice recording', () => {
     if (!blob) return null;
     return readWebmDuration(new Uint8Array(await blob.arrayBuffer()));
   }
+
+  it('stages voice locally, then posts against the saved version with its uploader and duration', async () => {
+    const file = new File(['video'], 'cut.mov');
+    const harness = renderActions({
+      uploadFile: file,
+      uploadReady: true,
+      videoId: '',
+      activeVersionId: null,
+      activeVersion: { ...makeVideo().versions[0], comments: [] },
+    });
+    await act(async () => {
+      await harness.result.current.actions.startRecording();
+    });
+    vi.setSystemTime(Date.now() + 5000);
+    await act(async () => harness.result.current.actions.stopRecording());
+    await act(async () => harness.result.current.actions.submitCommentWithMedia());
+    expect(readReview(file)?.comments[0]?.voiceDuration).toBeCloseTo(5);
+    expect(freezeReview(file)).toBeUndefined();
+    expect(fetchMock).not.toHaveBeenCalled();
+    await saveUploadThreads(file, 'vid1', { id: ACTIVE_VERSION, uploadedById: 'user1' });
+    const [[, request]] = callsTo('/api/upload/audio', 'POST');
+    expect(request.body.get('videoId')).toBe('vid1');
+    expect(request.headers['x-openframe-upload-owner']).toBe('user1');
+    expect(request.body.get('audio').size).toBeGreaterThan(0);
+    const posts = callsTo('/api/versions/ver1/comments', 'POST');
+    expect(posts).toHaveLength(1);
+    expect(bodyOf(posts[0])).toMatchObject({
+      voiceDuration: 5,
+      voiceUrl: 'https://cdn.example.com/note.webm',
+      timestamp: 12,
+    });
+    finishReview(file, true);
+  });
 
   it('counts the time the tab spent in the background', async () => {
     const harness = renderActions();
@@ -1304,4 +1353,83 @@ describe('useCommentActions voice recording', () => {
     expect(new Uint8Array(await blob.arrayBuffer())).toEqual(recordedChunk);
     FakeMediaRecorder.isTypeSupported = originalIsTypeSupported;
   });
+});
+
+it('revokes thumbnails on unmount and restores the actual file on a retry', async () => {
+  const file = new File(['cut'], 'upload.mov');
+  const image = new File(['photo'], 'image.png', { type: 'image/png' });
+  const create = vi
+    .spyOn(URL, 'createObjectURL')
+    .mockReturnValueOnce('blob:first')
+    .mockReturnValueOnce('blob:retry');
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  try {
+    const comment = makeComment({
+      id: 'note',
+      images: [{ id: 'i', url: stageAttachment(file, image) }],
+    });
+    updateReview(file, { comments: [comment] });
+    finishReview(file, false);
+    suspendAttachments(file);
+    expect(revoke).toHaveBeenCalledWith('blob:first');
+    const comments = resumeAttachments(file, readReview(file)!.comments)!;
+    expect(comments[0].images[0].url).toBe('blob:retry');
+    updateReview(file, { comments });
+    await saveUploadThreads(file, 'vid1', { id: ACTIVE_VERSION, uploadedById: 'user1' });
+    expect(callsTo('/api/upload/image', 'POST')[0][1].body.get('image').name).toBe('image.png');
+    finishReview(file, true);
+    expect(revoke).toHaveBeenCalledWith('blob:retry');
+  } finally {
+    create.mockRestore();
+    revoke.mockRestore();
+  }
+});
+
+it('resumes only the throttled reply at reset and reuses the original submission key', async () => {
+  vi.useFakeTimers();
+  try {
+    const file = new File(['movie'], 'cut.mp4');
+    const reply = makeComment({ id: 'response', content: 'Check again' });
+    updateReview(file, { comments: [makeComment({ replies: [reply] })] });
+    expect(freezeReview(file)).toBeUndefined();
+    fetchMock
+      .mockResolvedValueOnce(ok({ data: { id: 'parent' } }))
+      .mockResolvedValueOnce(
+        new Response(null, {
+          status: 429,
+          headers: { 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 3) },
+        })
+      )
+      .mockResolvedValueOnce(ok({ data: { id: 'saved' } }));
+    await saveUploadThreads(file, 'vid1', { id: 'ver1', uploadedById: 'user1' });
+    finishReview(file, true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(2500);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    const [, first, retry] = callsTo('/api/versions/ver1/comments', 'POST');
+    expect(bodyOf(retry)).toMatchObject({ parentId: 'parent', content: 'Check again' });
+    expect(retry[1].headers['x-openframe-upload-owner']).toBe('user1');
+    expect(retry[1].headers['x-openframe-note']).toMatch(/^[0-9a-f]{32}$/);
+    expect(retry[1].headers['x-openframe-note']).toBe(first[1].headers['x-openframe-note']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects empty or invalid upload drawings before the video can be saved with them', async () => {
+  const file = new File(['video'], 'clip.mov');
+  const base = { uploadFile: file, uploadReady: true, activeVersionId: null, isAnnotating: true };
+  const harness = renderActions(base);
+  await act(async () => harness.result.current.actions.handleAddComment());
+  expect(toastError).toHaveBeenCalledWith('Draw on the video or add a comment first.');
+  harness.rerender({
+    ...base,
+    annotationStrokes: [{ points: [{ x: 0, y: 0 }], width: 30, color: '#234567' }],
+  });
+  await act(async () => harness.result.current.actions.handleAddComment());
+  expect(toastError).toHaveBeenCalledWith('Simplify the drawing before adding this comment.');
+  expect(freezeReview(file)).toBeUndefined();
+  expect(fetchMock).not.toHaveBeenCalled();
 });

@@ -652,7 +652,11 @@ export function VideoCard({
                 </p>
               )}
               {isCreatingVersion && video.mediaType !== 'IMAGE' && (
-                <LocalUploadPreview file={versionFile} progress={versionUploadProgress} />
+                <LocalUploadPreview
+                  projectId={projectId}
+                  file={versionFile}
+                  progress={versionUploadProgress}
+                />
               )}
               {video.mediaType !== 'IMAGE' && versionSource && !versionFile && (
                 <p className="text-sm text-green-600 flex items-center gap-1">

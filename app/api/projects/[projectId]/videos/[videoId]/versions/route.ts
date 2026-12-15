@@ -171,7 +171,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (normalizedProviderId !== 'bunny' && normalizedProviderId !== 'r2')
         return apiErrors.badRequest('Upload comments require a direct video upload');
     }
-    const initialComments = parseUploadComments(body.uploadComments, session.user.id);
+    const tags =
+      Array.isArray(body.uploadComments) && body.uploadComments.length
+        ? await db.commentTag.findMany({ where: { projectId }, select: { id: true } })
+        : [];
+    const initialComments = parseUploadComments(
+      body.uploadComments,
+      session.user.id,
+      new Set(tags.map((tag) => tag.id))
+    );
     if (!initialComments) return apiErrors.badRequest('Invalid upload comments');
 
     let versionSizeBytes = BigInt(0);

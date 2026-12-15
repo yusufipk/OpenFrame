@@ -43,8 +43,8 @@ import { useWatchProgress } from '@/components/video-page/hooks/use-watch-progre
 import { useVideoPlayer } from '@/components/video-page/hooks/use-video-player';
 import { useVideoPresence } from '@/components/video-page/hooks/use-video-presence';
 import { VideoPresence } from '@/components/video-page/video-presence';
-import { readReview, takeUploadDraft, updateReview } from '@/lib/client/upload-review';
-import { MAX_UPLOAD_COMMENTS, MAX_UPLOAD_COMMENT_LENGTH } from '@/lib/upload-comments';
+import { takeUploadDraft } from '@/lib/client/upload-review';
+import { MAX_UPLOAD_COMMENTS } from '@/lib/upload-comments';
 import { useCommentActions } from '@/components/video-page/hooks/use-comment-actions';
 import { useVideoPageData } from '@/components/video-page/hooks/use-video-page-data';
 import { useCommentExport } from '@/components/video-page/hooks/use-comment-export';
@@ -116,7 +116,6 @@ interface VideoPageContentProps {
     file: File;
     copy?: File;
     saving: boolean;
-    remove: (id: string) => void;
   };
   mode: VideoPageMode;
   videoId: string;
@@ -324,7 +323,7 @@ export function VideoPageContent({
     void fetchAssets({ silent: true });
   }, [fetchAssets]);
   const currentUserId = video?.currentUserId || null;
-  const currentUserName = video?.currentUserName || null;
+  const currentUserName = upload ? 'You' : video?.currentUserName || null;
   const canResolveComments = !!video?.canResolveComments;
   const canRequestApproval = !!video?.canRequestApproval;
   const canShareVideo = !!video?.canShareVideo;
@@ -680,8 +679,8 @@ export function VideoPageContent({
   }, [fetchApprovalCandidates, mode, showApprovalRequestDialog]);
 
   const {
-    commentText: savedText,
-    setCommentText: setSavedText,
+    commentText,
+    setCommentText,
     isSubmittingComment,
     isRecording,
     recordingTime,
@@ -745,6 +744,8 @@ export function VideoPageContent({
     handleDeleteComment,
     handleResolveComment,
   } = useCommentActions({
+    uploadFile: upload?.file,
+    uploadReady: isReady,
     videoId,
     isImage,
     setVideo,
@@ -772,47 +773,18 @@ export function VideoPageContent({
 
   // Only submitted notes go into the upload request. Carry unfinished text into
   // the saved version without posting it or replacing another unsent note.
-  const commentText = upload ? (readReview(upload.file)?.draft ?? '') : savedText;
-  const setCommentText = upload
-    ? (draft: string) => updateReview(upload.file, { draft })
-    : setSavedText;
   useEffect(() => {
     if (!activeVersionId || mode !== 'dashboard' || !currentUserId) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
       const draft = takeUploadDraft(activeVersionId, currentUserId);
-      if (draft) setSavedText((previous) => (previous ? previous + '\n' + draft : draft));
+      if (draft) setCommentText((previous) => (previous ? previous + '\n' + draft : draft));
     });
     return () => {
       active = false;
     };
-  }, [activeVersionId, currentUserId, mode, setSavedText]);
-
-  function addUploadComment() {
-    if (!upload) return;
-    const draft = readReview(upload.file);
-    const player = videoRef.current;
-    const content = commentText.trim();
-    if (!player?.videoWidth || !isReady || !content || draft?.saving) return;
-    const timestamp = player.currentTime;
-    if (
-      !Number.isFinite(timestamp) ||
-      timestamp < 0 ||
-      content.includes('\0') ||
-      timestamp >= 86400 ||
-      content.length > MAX_UPLOAD_COMMENT_LENGTH ||
-      (draft?.comments.length ?? 0) >= MAX_UPLOAD_COMMENTS
-    ) {
-      toast.error('Upload comment limit reached.');
-      return;
-    }
-    updateReview(upload.file, {
-      comments: [...(draft?.comments ?? []), { content, timestamp }],
-      time: timestamp,
-    });
-    setCommentText('');
-  }
+  }, [activeVersionId, currentUserId, mode, setCommentText]);
 
   const setReviewVersionId = useCallback(
     (value: SetStateAction<string | null>) => {
@@ -1377,6 +1349,7 @@ export function VideoPageContent({
 
         <CommentsPane
           uploading={!!upload}
+          savingUpload={upload?.saving}
           isImage={isImage}
           showComments={showComments}
           comments={comments}
@@ -1412,7 +1385,7 @@ export function VideoPageContent({
           isSubmittingEdit={isSubmittingEdit}
           availableTags={availableTags}
           handleEditComment={commentsActions.onEditComment}
-          handleDeleteComment={upload?.remove ?? commentsActions.onDeleteComment}
+          handleDeleteComment={commentsActions.onDeleteComment}
           playVoice={playVoice}
           downloadVoice={downloadVoice}
           downloadingVoiceIds={downloadingVoiceIds}
@@ -1529,7 +1502,7 @@ export function VideoPageContent({
               isAnnotating={isAnnotating}
               setAnnotationStrokes={setAnnotationStrokes}
               setIsAnnotating={setIsAnnotating}
-              handleAddComment={upload ? addUploadComment : composerActions.onAddComment}
+              handleAddComment={composerActions.onAddComment}
               isSubmittingComment={isSubmittingComment}
               startRecording={startRecording}
               handlePaste={handlePaste}
@@ -1553,7 +1526,7 @@ export function VideoPageContent({
         kind={attachmentPreview?.kind || 'IMAGE'}
         src={attachmentPreview?.src}
         videoId={videoId}
-        target={attachmentPreview?.target || null}
+        target={upload ? null : attachmentPreview?.target || null}
         guestName={isGuest ? normalizedGuestName : null}
         onCommentsChanged={() => void refreshAttachmentCommentCounts()}
         canDownload={canDownloadAssets}

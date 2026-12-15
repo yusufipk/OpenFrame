@@ -1,8 +1,10 @@
 'use client';
 
+import { prepareReload, receiveReload, cancelReload, detachReload } from './review-bridge';
+
 // Persist only a random rendezvous name, never a path, blob URL or file bytes.
 const storageKey = 'openframe:review-reload';
-type Ticket = { name: string; owner: string; version: string; until: number };
+type Ticket = { name: string; owner: string; version: string; until: number; bridge?: boolean };
 const connections = new Map<string, { worker: SharedWorker; ticket: Ticket }>();
 
 function tickets(): Ticket[] {
@@ -36,10 +38,15 @@ function write(entries: Ticket[]) {
   }
 }
 function open(ticket: Ticket) {
+  let extended = false;
   const worker = new SharedWorker('/review-file.js', {
     name: ticket.name,
-    extendedLifetime: true,
+    get extendedLifetime() {
+      extended = true;
+      return true;
+    },
   } as WorkerOptions);
+  if (!extended && navigator.serviceWorker) ticket.bridge = true;
   connections.get(ticket.version)?.worker.port.close();
   connections.set(ticket.version, { worker, ticket });
   return worker;
@@ -48,8 +55,11 @@ export function releaseReview(version: string) {
   const entries = tickets();
   const active = connections.get(version);
   const ticket = active?.ticket ?? entries.find((t) => t.version === version);
+  detachReload(version);
   if (!ticket) return;
   write(entries.filter((t) => t.version !== version));
+  if (ticket.bridge) cancelReload(ticket);
+  if (ticket.bridge && !active) return;
   try {
     const worker = active?.worker ?? open(ticket);
     const timer = setTimeout(() => worker.port.close(), 1000);
@@ -73,10 +83,12 @@ export function clearReviewTickets() {
 export function shareForReload(version: string, owner: string, file: File, until: number) {
   if (typeof SharedWorker === 'undefined' || connections.has(version)) return;
   try {
-    const ticket = { name: crypto.randomUUID(), owner, version, until };
+    const ticket: Ticket = { name: crypto.randomUUID(), owner, version, until };
     if (!write([...tickets().filter((t) => t.version !== version), ticket])) return;
     const worker = open(ticket);
     worker.port.postMessage({ ...ticket, action: 'store', file });
+    if (ticket.bridge && write([...tickets().filter((t) => t.version !== version), ticket]))
+      prepareReload(ticket, file);
   } catch {
     releaseReview(version);
   }
@@ -91,6 +103,19 @@ export function restoreOnReload(version: string, owner: string, signal: AbortSig
   )
     return;
   type RestoredFile = { file: File; until: number; isCurrent: () => boolean; detach: () => void };
+  if (ticket.bridge) {
+    return receiveReload(ticket, signal).then((file): RestoredFile | undefined => {
+      const isCurrent = () =>
+        tickets().some((t) => t.name === ticket.name && t.owner === owner && t.version === version);
+      if (signal.aborted || !isCurrent()) return;
+      if (!file || ticket.until <= Date.now()) {
+        write(tickets().filter((t) => t.name !== ticket.name));
+        return;
+      }
+      prepareReload(ticket, file);
+      return { file, until: ticket.until, isCurrent, detach: () => cancelReload(ticket) };
+    });
+  }
   return new Promise<RestoredFile | undefined>((resolve) => {
     let worker: SharedWorker;
     const cancel = () => finish();

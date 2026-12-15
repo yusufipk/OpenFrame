@@ -1,7 +1,7 @@
 'use client';
 
 import dynamic from 'next/dynamic';
-import { useEffect, useMemo, useState, useSyncExternalStore } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState, useSyncExternalStore } from 'react';
 import { Dialog } from 'radix-ui';
 import { ArrowLeft, Check, Film, Loader2, MonitorPlay } from 'lucide-react';
 import { toast } from 'sonner';
@@ -18,6 +18,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { readReview, subscribeReview, updateReview } from '@/lib/client/upload-review';
 import { subscribeCopyOffer, readCopyOffer } from '@/lib/client/review-copy';
+import { suspendAttachments, resumeAttachments } from '@/lib/client/upload-attachments';
 import { beginUnloadGuard } from '@/lib/client/unload-guard';
 import { reviewBitrate } from '@/lib/review-copy';
 import type { VideoData } from '@/components/video-page/types';
@@ -35,10 +36,24 @@ const ReviewPage = dynamic(
   }
 );
 
-export function LocalUploadPreview({ file, progress }: { file?: File | null; progress: number }) {
+export function LocalUploadPreview({
+  file,
+  progress,
+  projectId,
+}: {
+  projectId?: string;
+  file?: File | null;
+  progress: number;
+}) {
   const [open, setOpen] = useState(true);
   const [confirmBack, setConfirmBack] = useState(false);
   useEffect(() => (file ? beginUnloadGuard() : undefined), [file]);
+  useLayoutEffect(() => {
+    if (!file) return;
+    const comments = resumeAttachments(file, readReview(file)?.comments ?? []);
+    if (comments) updateReview(file, { comments });
+    return () => suspendAttachments(file);
+  }, [file]);
   if (!file) return null;
   if (!open)
     return (
@@ -76,6 +91,7 @@ export function LocalUploadPreview({ file, progress }: { file?: File | null; pro
           <UploadReview
             key={file.name + file.lastModified + file.size}
             file={file}
+            projectId={projectId}
             progress={progress}
           />
           <AlertDialog open={confirmBack} onOpenChange={setConfirmBack}>
@@ -98,7 +114,15 @@ export function LocalUploadPreview({ file, progress }: { file?: File | null; pro
   );
 }
 
-function UploadReview({ file, progress }: { file: File; progress: number }) {
+function UploadReview({
+  file,
+  progress,
+  projectId,
+}: {
+  projectId?: string;
+  file: File;
+  progress: number;
+}) {
   const [saving, setSaving] = useState(false);
   const [duration, setDuration] = useState(0);
   const offer = useSyncExternalStore(
@@ -135,28 +159,11 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
           isActive: true,
           providerId: 'local',
           _count: { comments: notes?.length ?? 0 },
-          comments: (notes ?? []).map(({ content, timestamp }, index) => ({
-            id: String(index),
-            content,
-            timestamp,
-            timestampEnd: null,
-            voiceUrl: null,
-            voiceDuration: null,
-            images: [],
-            annotationData: null,
-            isResolved: false,
-            createdAt: '',
-            author: null,
-            guestName: 'You',
-            canEdit: false,
-            canDelete: !review?.saving,
-            tag: null,
-            replies: [],
-          })),
+          comments: notes ?? [],
         },
       ],
     }),
-    [file, notes, review?.saving]
+    [file, notes]
   );
   const status = review?.saving
     ? notes?.length
@@ -264,16 +271,12 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
       <ReviewPage
         mode="dashboard"
         videoId=""
+        projectId={projectId}
         upload={{
           file,
           copy: offer?.localCopy,
           video,
           saving: !!review?.saving,
-          remove: (id) => {
-            const draft = readReview(file);
-            if (draft && !draft.saving)
-              updateReview(file, { comments: draft.comments.filter((_, i) => i !== Number(id)) });
-          },
         }}
       />
     </div>

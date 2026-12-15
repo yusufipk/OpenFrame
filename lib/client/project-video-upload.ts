@@ -1,6 +1,11 @@
 'use client';
 
-import { freezeReview, finishReview, readReview } from '@/lib/client/upload-review';
+import {
+  saveUploadThreads,
+  freezeReview,
+  finishReview,
+  readReview,
+} from '@/lib/client/upload-review';
 import { offerReviewCopy } from '@/lib/client/review-copy';
 import { rememberLocalReview } from '@/lib/client/local-review';
 import { cleanupPendingR2VideoUpload, uploadVideoToR2 } from '@/lib/client/r2-video-upload';
@@ -120,6 +125,7 @@ async function saveUploadedVideo(
   const reviewed = readReview(localFile);
   if (versionId && bunny && savedVersion.uploadedById)
     rememberLocalReview(versionId, savedVersion.uploadedById, localFile, reviewed?.time);
+  await saveUploadThreads(localFile, targetVideoId ?? payload?.data?.id, savedVersion);
   finishReview(localFile, true, savedVersion, !bunny);
   return targetVideoId ?? payload?.data?.id;
 }

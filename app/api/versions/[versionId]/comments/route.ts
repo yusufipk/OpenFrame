@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
 import { notifyLiveReviewComments } from '@/lib/live-review/notify';
@@ -192,6 +193,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     if (limited) return limited;
 
     const session = await getSession();
+    const uploadOwner = request.headers.get('x-openframe-upload-owner');
+    if (uploadOwner !== null && uploadOwner !== session?.user?.id)
+      return apiErrors.forbidden('Upload session changed');
     const { versionId } = await params;
     const userId = session?.user?.id;
 
@@ -242,6 +246,29 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       return apiErrors.forbidden('Access denied');
     }
 
+    // A successful POST may lose its response. Derive an id within this
+    // uploader and version so a retry cannot insert a duplicate or claim another row.
+    const key = request.headers.get('x-openframe-note');
+    const uploadId =
+      key &&
+      /^[a-f0-9]{32}$/.test(key) &&
+      userId &&
+      uploadOwner === userId &&
+      version.uploadedById === userId &&
+      (version.providerId === 'r2' || version.providerId === 'bunny')
+        ? 'upload' +
+          createHash('sha256')
+            .update(JSON.stringify([userId, versionId, key]))
+            .digest('hex')
+            .slice(0, 32)
+        : null;
+    if (uploadId) {
+      const existing = await db.comment.findFirst({
+        where: { id: uploadId, versionId, authorId: userId },
+        select: { id: true },
+      });
+      if (existing) return withCacheControl(successResponse(existing), 'private, no-store');
+    }
     const body = await request.json();
     const {
       content,
@@ -294,6 +321,14 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         };
       }
 
+      // R2 rounds duration at upload. For Bunny the player syncs rounded seconds later.
+      if (
+        uploadId &&
+        maxTimestamp !== null &&
+        parsed > maxTimestamp &&
+        parsed - maxTimestamp <= 0.5
+      )
+        return { value: maxTimestamp };
       if (maxTimestamp !== null && parsed > maxTimestamp) {
         return {
           error: apiErrors.badRequest(`${fieldName} must be less than or equal to video duration`),
@@ -378,13 +413,13 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     }
 
     // Verify tag belongs to this project to prevent cross-project tag leakage (IDOR)
+    let savedTagId = tagId || null;
     if (tagId) {
       const tag = await db.commentTag.findFirst({
         where: { id: tagId, projectId: project.id },
       });
-      if (!tag) {
-        return apiErrors.badRequest('Tag not found');
-      }
+      if (!tag && !uploadId) return apiErrors.badRequest('Tag not found');
+      if (!tag) savedTagId = null;
     }
 
     if (voiceUrl && !SAFE_AUDIO_PATH.test(voiceUrl)) {
@@ -457,7 +492,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
           guestName: isGuest ? guestName : null,
           guestEmail: isGuest ? normalizedGuestEmail : null,
           guestIdentityId: isGuest ? (guestIdentity?.identityId ?? null) : null,
-          tagId: tagId || null,
+          tagId: savedTagId,
+          ...(uploadId ? { id: uploadId } : {}),
           versionId,
         },
         include: {

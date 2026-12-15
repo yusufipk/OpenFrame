@@ -27,12 +27,21 @@ import {
   extractPastedImageFiles,
   validateImageFile,
 } from '@/components/video-page/image-upload-utils';
+import { readReview, updateReview } from '@/lib/client/upload-review';
+import { stageAttachment, releaseAttachments } from '@/lib/client/upload-attachments';
+import {
+  MAX_UPLOAD_COMMENTS,
+  MAX_UPLOAD_COMMENT_LENGTH,
+  MAX_UPLOAD_DRAWING_BYTES,
+} from '@/lib/upload-comments';
 import { MAX_COMMENT_IMAGES } from '@/lib/comment-images';
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { withWebmDuration } from '@/lib/webm-duration';
 import { ApiRequestError, apiRequestError, toastApiError } from '@/lib/client/api-error';
 
 interface UseCommentActionsParams extends CommentActionsConfig {
+  uploadFile?: File;
+  uploadReady?: boolean;
   isImage?: boolean;
   setVideo: Dispatch<SetStateAction<VideoData | null>>;
   activeVersionId: string | null;
@@ -71,6 +80,8 @@ function getAudioUploadFilename(blob: Blob): string {
 
 export function useCommentActions({
   videoId,
+  uploadFile,
+  uploadReady,
   isImage = false,
   setVideo,
   activeVersionId,
@@ -94,7 +105,73 @@ export function useCommentActions({
   fetchVersionComments,
   fetchAssets,
 }: UseCommentActionsParams) {
-  const [commentText, setCommentText] = useState('');
+  const [savedText, setSavedText] = useState('');
+  const commentText = uploadFile ? (readReview(uploadFile)?.draft ?? '') : savedText;
+  const setCommentText = useCallback<Dispatch<SetStateAction<string>>>(
+    (action) => {
+      if (!uploadFile) return setSavedText(action);
+      const review = readReview(uploadFile);
+      if (!review?.saving)
+        updateReview(uploadFile, {
+          draft: typeof action === 'function' ? action(review?.draft ?? '') : action,
+        });
+    },
+    [uploadFile]
+  );
+
+  const canStage = useCallback(
+    (text: string, time: number, end: number | null, editing = false) => {
+      if (!uploadFile) return true;
+      const review = readReview(uploadFile);
+      if (!uploadReady || review?.saving) return false;
+      if (
+        text.includes('\0') ||
+        text.length > MAX_UPLOAD_COMMENT_LENGTH ||
+        !Number.isFinite(time) ||
+        time < 0 ||
+        time >= 86400 ||
+        (end !== null && (!Number.isFinite(end) || end < time || end >= 86400)) ||
+        (!editing &&
+          (review?.comments.reduce((n, c) => n + 1 + c.replies.length, 0) ?? 0) >=
+            MAX_UPLOAD_COMMENTS)
+      ) {
+        toast.error('Upload comment limit reached.');
+        return false;
+      }
+      return true;
+    },
+    [uploadFile, uploadReady]
+  );
+  const canDraw = useCallback(
+    (drawing?: string | null, editedId?: string) => {
+      if (!uploadFile || !drawing) return true;
+      const bytes =
+        readReview(uploadFile)?.comments.reduce(
+          (n, c) => n + (c.id === editedId ? 0 : (c.annotationData?.length ?? 0)),
+          0
+        ) ?? 0;
+      if (
+        bytes + drawing.length <= MAX_UPLOAD_DRAWING_BYTES &&
+        validateAnnotationStrokes(JSON.parse(drawing))?.length
+      )
+        return true;
+      toast.error(
+        bytes + drawing.length > MAX_UPLOAD_DRAWING_BYTES
+          ? 'Drawings for this upload must total 2 MB or less.'
+          : 'Simplify the drawing before adding this comment.'
+      );
+      return false;
+    },
+    [uploadFile]
+  );
+  const localVoice = useCallback(
+    (blob: Blob, duration: number) => {
+      if (!uploadFile) return;
+      const file = new File([blob], getAudioUploadFilename(blob), { type: blob.type });
+      return { url: stageAttachment(uploadFile, file), duration };
+    },
+    [uploadFile]
+  );
   const [isSubmittingComment, setIsSubmittingComment] = useState(false);
   const [isRecording, setIsRecording] = useState(false);
   const [recordingTime, setRecordingTime] = useState(0);
@@ -147,6 +224,7 @@ export function useCommentActions({
   const [previewImage, setPreviewImage] = useState<string | null>(null);
 
   const isMutatingRef = useRef(false);
+  const mounted = useRef(true);
 
   const clearCommentRangeSelection = useCallback(() => {
     setCommentRangeStart(null);
@@ -288,7 +366,7 @@ export function useCommentActions({
   const handleAddComment = useCallback(
     async (voiceData?: { url: string; duration: number }) => {
       const capturedAnnotation = getAnnotationForComment?.();
-      if (!activeVersion || !activeVersionId) return;
+      if (!activeVersion || (!uploadFile && !activeVersionId)) return;
 
       let effectiveStrokes = getAnnotationForComment
         ? (capturedAnnotation?.strokes ?? null)
@@ -299,14 +377,23 @@ export function useCommentActions({
           effectiveStrokes = canvasStrokes;
         }
       }
-      if (!voiceData && imageFiles.length === 0 && !commentText.trim() && !effectiveStrokes?.length)
+      if (
+        !voiceData &&
+        imageFiles.length === 0 &&
+        !commentText.trim() &&
+        !effectiveStrokes?.length
+      ) {
+        if (isAnnotating) toast.error('Draw on the video or add a comment first.');
         return;
+      }
 
       const tempId = `temp-${Date.now()}`;
       const commentTimestamp = isImage
         ? 0
         : (commentRangeStart ?? capturedAnnotation?.timestamp ?? currentTime);
+      if (!canStage(commentText, commentTimestamp, commentRangeEnd)) return;
       const serializedAnnotation = effectiveStrokes ? JSON.stringify(effectiveStrokes) : null;
+      if (!canDraw(serializedAnnotation)) return;
       const hasImages = imageFiles.length > 0;
       const optimisticComment: Comment = {
         id: tempId,
@@ -317,7 +404,7 @@ export function useCommentActions({
         voiceDuration: voiceData?.duration ?? null,
         images: imageFiles.map((file, index) => ({
           id: `${tempId}-image-${index}`,
-          url: URL.createObjectURL(file),
+          url: uploadFile ? stageAttachment(uploadFile, file) : URL.createObjectURL(file),
         })),
         annotationData: serializedAnnotation,
         isResolved: false,
@@ -330,15 +417,18 @@ export function useCommentActions({
         replies: [],
       };
 
-      setVideo((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          versions: prev.versions.map((v) =>
-            v.id === activeVersionId ? { ...v, comments: [...v.comments, optimisticComment] } : v
-          ),
-        };
-      });
+      if (uploadFile)
+        updateReview(uploadFile, { comments: [...activeVersion.comments, optimisticComment] });
+      else
+        setVideo((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            versions: prev.versions.map((v) =>
+              v.id === activeVersionId ? { ...v, comments: [...v.comments, optimisticComment] } : v
+            ),
+          };
+        });
 
       setCommentText('');
       setSelectedTagId(availableTags.length > 0 ? availableTags[0].id : null);
@@ -349,6 +439,7 @@ export function useCommentActions({
       clearCommentRangeSelection();
       setViewingAnnotation(getAnnotationForComment ? null : effectiveStrokes || null);
 
+      if (uploadFile) return;
       setIsSubmittingComment(true);
       isMutatingRef.current = true;
 
@@ -398,7 +489,7 @@ export function useCommentActions({
           });
 
           // If images were attached, refresh the assets list
-          if (uploadedImageUrls.length > 0) {
+          if (!uploadFile && uploadedImageUrls.length > 0) {
             void fetchAssets();
           }
         } else {
@@ -441,6 +532,10 @@ export function useCommentActions({
       }
     },
     [
+      uploadFile,
+      canDraw,
+      canStage,
+      setCommentText,
       commentText,
       commentRangeEnd,
       commentRangeStart,
@@ -502,6 +597,10 @@ export function useCommentActions({
   const startRecording = useCallback(async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const mediaRecorder = new MediaRecorder(stream, {
         mimeType: MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
@@ -553,6 +652,11 @@ export function useCommentActions({
   }, []);
 
   const cancelRecording = useCallback(() => {
+    if (mediaRecorderRef.current) {
+      mediaRecorderRef.current.onstop = null;
+      mediaRecorderRef.current.stream.getTracks().forEach((track) => track.stop());
+    }
+    if (recordingTimerRef.current) clearInterval(recordingTimerRef.current);
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
     }
@@ -598,6 +702,14 @@ export function useCommentActions({
   const submitCommentWithMedia = useCallback(async () => {
     if (!activeVersion) return;
 
+    if (uploadFile) {
+      try {
+        await handleAddComment(audioBlob ? localVoice(audioBlob, recordingTime) : undefined);
+      } finally {
+        releaseAttachments(uploadFile, readReview(uploadFile)?.comments);
+      }
+      return;
+    }
     if (audioBlob && imageFiles.length === 0 && !commentText.trim()) {
       submitVoiceComment();
       return;
@@ -639,6 +751,8 @@ export function useCommentActions({
     activeVersion,
     recordingTime,
     commentText,
+    uploadFile,
+    localVoice,
     submitVoiceComment,
     handleAddComment,
     videoId,
@@ -734,11 +848,12 @@ export function useCommentActions({
       alreadyUploadedImageUrls?: string[]
     ) => {
       if (!voiceData && replyImageFiles.length === 0 && !replyText.trim()) return;
-      if (!activeVersion || !activeVersionId) return;
+      if (!activeVersion || (!uploadFile && !activeVersionId)) return;
 
       const hasReplyImages = replyImageFiles.length > 0;
       const tempId = `temp-reply-${Date.now()}`;
       const replyTimestamp = isImage ? 0 : (replyRangeStart ?? currentTime);
+      if (!canStage(replyText, replyTimestamp, replyRangeEnd)) return;
       const optimisticReply: CommentReply = {
         id: tempId,
         content: voiceData || hasReplyImages ? replyText.trim() || null : replyText,
@@ -748,7 +863,7 @@ export function useCommentActions({
         voiceDuration: voiceData?.duration ?? null,
         images: replyImageFiles.map((file, index) => ({
           id: `${tempId}-image-${index}`,
-          url: URL.createObjectURL(file),
+          url: uploadFile ? stageAttachment(uploadFile, file) : URL.createObjectURL(file),
         })),
         annotationData: null,
         createdAt: new Date().toISOString(),
@@ -759,24 +874,31 @@ export function useCommentActions({
         tag: null,
       };
 
-      setVideo((prev) => {
-        if (!prev) return prev;
-        return {
-          ...prev,
-          versions: prev.versions.map((v) =>
-            v.id === activeVersionId
-              ? {
-                  ...v,
-                  comments: v.comments.map((c) =>
-                    c.id === parentId
-                      ? { ...c, replies: [...(c.replies || []), optimisticReply] }
-                      : c
-                  ),
-                }
-              : v
+      if (uploadFile)
+        updateReview(uploadFile, {
+          comments: activeVersion.comments.map((c) =>
+            c.id === parentId ? { ...c, replies: [...c.replies, optimisticReply] } : c
           ),
-        };
-      });
+        });
+      else
+        setVideo((prev) => {
+          if (!prev) return prev;
+          return {
+            ...prev,
+            versions: prev.versions.map((v) =>
+              v.id === activeVersionId
+                ? {
+                    ...v,
+                    comments: v.comments.map((c) =>
+                      c.id === parentId
+                        ? { ...c, replies: [...(c.replies || []), optimisticReply] }
+                        : c
+                    ),
+                  }
+                : v
+            ),
+          };
+        });
 
       setReplyText('');
       setReplyingTo(null);
@@ -785,6 +907,7 @@ export function useCommentActions({
       setReplyImageFiles([]);
       clearReplyRangeSelection();
 
+      if (uploadFile) return;
       setIsSubmittingReply(true);
       isMutatingRef.current = true;
 
@@ -890,6 +1013,8 @@ export function useCommentActions({
       }
     },
     [
+      uploadFile,
+      canStage,
       replyText,
       replyRangeEnd,
       replyRangeStart,
@@ -911,6 +1036,10 @@ export function useCommentActions({
   const startReplyRecording = useCallback(async () => {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      if (!mounted.current) {
+        stream.getTracks().forEach((track) => track.stop());
+        return;
+      }
       const mediaRecorder = new MediaRecorder(stream, {
         mimeType: MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
           ? 'audio/webm;codecs=opus'
@@ -953,6 +1082,11 @@ export function useCommentActions({
   }, []);
 
   const cancelReplyRecording = useCallback(() => {
+    if (replyMediaRecorderRef.current) {
+      replyMediaRecorderRef.current.onstop = null;
+      replyMediaRecorderRef.current.stream.getTracks().forEach((track) => track.stop());
+    }
+    if (replyRecordingTimerRef.current) clearInterval(replyRecordingTimerRef.current);
     if (replyMediaRecorderRef.current && replyMediaRecorderRef.current.state !== 'inactive') {
       replyMediaRecorderRef.current.stop();
     }
@@ -996,6 +1130,17 @@ export function useCommentActions({
     async (parentId: string) => {
       if (!activeVersion) return;
 
+      if (uploadFile) {
+        try {
+          await handleReplyComment(
+            parentId,
+            replyAudioBlob ? localVoice(replyAudioBlob, replyRecordingTime) : undefined
+          );
+        } finally {
+          releaseAttachments(uploadFile, readReview(uploadFile)?.comments);
+        }
+        return;
+      }
       if (replyAudioBlob && replyImageFiles.length === 0 && !replyText.trim()) {
         submitVoiceReply(parentId);
         return;
@@ -1039,6 +1184,8 @@ export function useCommentActions({
       activeVersion,
       replyRecordingTime,
       replyText,
+      uploadFile,
+      localVoice,
       submitVoiceReply,
       handleReplyComment,
       videoId,
@@ -1081,7 +1228,7 @@ export function useCommentActions({
     async (commentId: string) => {
       const keepsImages = editImageUrls.length > 0 || editImageFiles.length > 0;
       if (!editText.trim() && !editAnnotationData && !keepsImages) return;
-      if (!activeVersionId) return;
+      if ((!activeVersionId && !uploadFile) || !canStage(editText, 0, null, true)) return;
 
       setIsSubmittingEdit(true);
       isMutatingRef.current = true;
@@ -1095,7 +1242,10 @@ export function useCommentActions({
       }
 
       try {
-        const uploadedImageUrls = await uploadImageFiles(editImageFiles);
+        if (!canDraw(finalAnnotationData, commentId)) return;
+        const uploadedImageUrls = uploadFile
+          ? editImageFiles.map((file) => stageAttachment(uploadFile, file))
+          : await uploadImageFiles(editImageFiles);
         // The list the comment should end up with: what the editor kept, then
         // whatever was pasted into it while it was open.
         const nextImageUrls = [...editImageUrls, ...uploadedImageUrls];
@@ -1107,77 +1257,70 @@ export function useCommentActions({
             finalAnnotationData !== null ? JSON.parse(finalAnnotationData) : null;
         }
         if (isGuest && normalizedGuestName) body.guestName = normalizedGuestName;
-        const res = await fetch(`/api/comments/${commentId}`, {
-          method: 'PATCH',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const payload = (await res.json().catch(() => null)) as {
-          data?: { images?: CommentImage[] };
-          error?: string;
-          code?: string;
-        } | null;
-
-        if (res.ok) {
-          const editedTag = editTagId
-            ? availableTags.find((t) => t.id === editTagId) || null
-            : null;
-          // The response carries the saved rows with their real ids; fall back to
-          // the URLs that were sent if it did not come back as JSON.
-          const savedImages: CommentImage[] =
-            payload?.data?.images ??
-            nextImageUrls.map((url, index) => ({ id: `${commentId}-image-${index}`, url }));
-          setVideo((prev) => {
-            if (!prev) return prev;
+        let payload: { data?: { images?: CommentImage[] }; error?: string; code?: string } | null =
+          null;
+        if (!uploadFile) {
+          const res = await fetch(`/api/comments/${commentId}`, {
+            method: 'PATCH',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(body),
+          });
+          payload = await res.json().catch(() => null);
+          if (!res.ok) {
+            toastApiError(payload, 'Failed to save changes');
+            return;
+          }
+        }
+        const editedTag = editTagId ? availableTags.find((t) => t.id === editTagId) || null : null;
+        // The response carries the saved rows with their real ids; fall back to
+        // the URLs that were sent if it did not come back as JSON.
+        const savedImages: CommentImage[] =
+          payload?.data?.images ??
+          nextImageUrls.map((url, index) => ({ id: `${commentId}-image-${index}`, url }));
+        const apply = (comments: Comment[]) =>
+          comments.map((c) => {
+            if (c.id === commentId)
+              return {
+                ...c,
+                content: editText.trim(),
+                images: savedImages,
+                tag: editTagId !== undefined ? editedTag : c.tag,
+                annotationData:
+                  finalAnnotationData !== undefined ? finalAnnotationData : c.annotationData,
+              };
             return {
-              ...prev,
-              versions: prev.versions.map((v) =>
-                v.id === activeVersionId
-                  ? {
-                      ...v,
-                      comments: v.comments.map((c) => {
-                        if (c.id === commentId)
-                          return {
-                            ...c,
-                            content: editText.trim(),
-                            images: savedImages,
-                            tag: editTagId !== undefined ? editedTag : c.tag,
-                            annotationData:
-                              finalAnnotationData !== undefined
-                                ? finalAnnotationData
-                                : c.annotationData,
-                          };
-                        return {
-                          ...c,
-                          replies: (c.replies || []).map((r) =>
-                            r.id === commentId
-                              ? { ...r, content: editText.trim(), images: savedImages }
-                              : r
-                          ),
-                        };
-                      }),
-                    }
-                  : v
+              ...c,
+              replies: (c.replies ?? []).map((r) =>
+                r.id === commentId ? { ...r, content: editText.trim(), images: savedImages } : r
               ),
             };
           });
-          cancelEditingComment();
-          if (uploadedImageUrls.length > 0) {
-            void fetchAssets();
+        if (uploadFile)
+          updateReview(uploadFile, { comments: apply(readReview(uploadFile)?.comments ?? []) });
+        else
+          setVideo(
+            (prev) =>
+              prev && {
+                ...prev,
+                versions: prev.versions.map((v) =>
+                  v.id === activeVersionId ? { ...v, comments: apply(v.comments) } : v
+                ),
+              }
+          );
+        cancelEditingComment();
+        if (!uploadFile && uploadedImageUrls.length > 0) {
+          void fetchAssets();
+        }
+        if (finalAnnotationData !== undefined && finalAnnotationData) {
+          try {
+            const parsed = JSON.parse(finalAnnotationData);
+            const safe = validateAnnotationStrokes(parsed);
+            if (safe) setViewingAnnotation(safe as AnnotationStroke[]);
+          } catch {
+            // ignore parse errors
           }
-          if (finalAnnotationData !== undefined && finalAnnotationData) {
-            try {
-              const parsed = JSON.parse(finalAnnotationData);
-              const safe = validateAnnotationStrokes(parsed);
-              if (safe) setViewingAnnotation(safe as AnnotationStroke[]);
-            } catch {
-              // ignore parse errors
-            }
-          } else if (finalAnnotationData === null) {
-            setViewingAnnotation(null);
-          }
-        } else {
-          toastApiError(payload, 'Failed to save changes');
+        } else if (finalAnnotationData === null) {
+          setViewingAnnotation(null);
         }
       } catch (error) {
         // An upload can fail on quota before the comment is ever touched, and
@@ -1189,6 +1332,9 @@ export function useCommentActions({
       }
     },
     [
+      uploadFile,
+      canDraw,
+      canStage,
       editText,
       editTagId,
       editAnnotationData,
@@ -1210,6 +1356,16 @@ export function useCommentActions({
 
   const handleDeleteComment = useCallback(
     async (commentId: string) => {
+      if (uploadFile) {
+        const review = readReview(uploadFile);
+        if (review && !review.saving)
+          updateReview(uploadFile, {
+            comments: review.comments
+              .filter((c) => c.id !== commentId)
+              .map((c) => ({ ...c, replies: c.replies.filter((r) => r.id !== commentId) })),
+          });
+        return;
+      }
       if (!activeVersionId) return;
 
       isMutatingRef.current = true;
@@ -1258,7 +1414,7 @@ export function useCommentActions({
         isMutatingRef.current = false;
       }
     },
-    [activeVersionId, setVideo]
+    [activeVersionId, setVideo, uploadFile]
   );
 
   useEffect(() => {
@@ -1291,7 +1447,15 @@ export function useCommentActions({
   }, [activeVersionId, fetchVersionComments]);
 
   useEffect(() => {
+    mounted.current = true;
     return () => {
+      mounted.current = false;
+      for (const recorder of [mediaRecorderRef.current, replyMediaRecorderRef.current]) {
+        if (recorder && recorder.state !== 'inactive') {
+          recorder.onstop = null;
+          recorder.stream.getTracks().forEach((track) => track.stop());
+        }
+      }
       if (recordingTimerRef.current) {
         clearInterval(recordingTimerRef.current);
       }
