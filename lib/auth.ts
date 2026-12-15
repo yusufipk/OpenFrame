@@ -14,6 +14,11 @@ import { isEmailVerificationEnabled } from '@/lib/email-verification';
 // This prevents user enumeration via timing attacks
 const DUMMY_HASH = '$2a$12$000000000000000000000uGG3k3xK2CVTxXrT7VW2sGd1XrY6Ky';
 
+export function isCurrentSession(account: { sessionVersion: number } | null, version: unknown) {
+  // Sessions issued before versioning remain valid until the first change.
+  return account !== null && account.sessionVersion === (version ?? 0);
+}
+
 export const { handlers, signIn, signOut, auth } = NextAuth({
   // PrismaAdapter handles OAuth account linking and user creation in DB.
   // JWT strategy is still used for sessions (no DB sessions table needed).
@@ -150,8 +155,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
           where: { id: token.sub },
           select: { sessionVersion: true },
         });
-        // Sessions issued before versioning remain valid until the first change.
-        if (!account || account.sessionVersion !== (token.sessionVersion ?? 0)) return null;
+        if (!isCurrentSession(account, token.sessionVersion)) return null;
       }
 
       // Check if user is admin based on emails list on EVERY request to ensure env changes are picked up

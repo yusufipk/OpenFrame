@@ -2,7 +2,7 @@ import bcrypt from 'bcryptjs';
 import { describe, expect, it, vi } from 'vitest';
 import { POST } from '@/app/api/settings/password/route';
 import { db } from '@/lib/db';
-import { createUser } from '../factories';
+import { createExpiredUser, createUser } from '../factories';
 import { apiRequest, callRoute, readData } from '../helpers/request';
 import { signedInAs, signedOut } from '../helpers/session';
 
@@ -44,15 +44,28 @@ describe('POST /api/settings/password', () => {
   it('refuses malformed, short, blank, unchanged and bcrypt-truncated passwords', async () => {
     const user = await createUser({ password: currentPassword });
     signedInAs(user);
-    for (const value of [42, 'short', '        ', currentPassword, 'ü'.repeat(37)]) {
+    for (const value of [42, '', 'x'.repeat(129)]) {
+      expect((await change({ currentPassword: value, newPassword })).status).toBe(400);
+    }
+    for (const value of [42, '1234567', '        ', currentPassword, 'ü'.repeat(37)]) {
       expect((await change({ currentPassword, newPassword: value })).status).toBe(400);
     }
     expect(await credentials(user.id)).toEqual({ password: user.password, sessionVersion: 0 });
   });
 
-  it('accepts a legacy long password and updates only the session owner', async () => {
+  it('rejects the effective bcrypt prefix of a long legacy password', async () => {
     const original = 'x'.repeat(100);
     const user = await createUser({ password: original });
+    signedInAs(user);
+    const response = await change({ currentPassword: original, newPassword: 'x'.repeat(72) });
+    expect(response.status).toBe(400);
+    expect(await credentials(user.id)).toEqual({ password: user.password, sessionVersion: 0 });
+  });
+
+  it('allows an expired account to replace a long password with eight characters', async () => {
+    const original = 'x'.repeat(100);
+    const newPassword = 'new-pass';
+    const user = await createExpiredUser({ password: original });
     const other = await createUser({ password: original });
     signedInAs(user);
     const response = await change({ userId: other.id, currentPassword: original, newPassword });

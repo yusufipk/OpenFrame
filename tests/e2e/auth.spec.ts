@@ -3,11 +3,22 @@
 //
 // `anonTest` gives database seeding with an anonymous browser.
 import { anonTest as test, expect, E2E_PASSWORD, signInPage } from './fixtures';
+import { db } from '@/lib/db';
 
 // Registration is rate limited to five requests per hour per IP, and the window
 // lives in Postgres. tests/e2e/global-setup.ts empties that table before each
 // run, so this file may spend a few of them; keep it to the two below.
 const INVITE_CODE = 'test-invite';
+
+test('accounts without a local password use their sign-in provider', async ({ page, seed }) => {
+  const user = await seed.user();
+  await signInPage(page, user.email!);
+  // Keep a real browser session without having to contact an external provider.
+  await db.user.update({ where: { id: user.id }, data: { password: null } });
+  await page.goto('/settings');
+  await expect(page.getByText('Manage your password with your sign-in provider.')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Change password' })).toHaveCount(0);
+});
 
 test('changing a password signs out existing sessions and replaces the login password', async ({
   page,

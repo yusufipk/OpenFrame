@@ -3,6 +3,7 @@ import bcrypt from 'bcryptjs';
 import { apiErrors, successResponse } from '@/lib/api-response';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
+import { logError } from '@/lib/logger';
 import { checkRateLimit } from '@/lib/rate-limit';
 import { isTrustedSameOriginRequest } from '@/lib/request-origin';
 
@@ -51,8 +52,9 @@ export async function POST(request: NextRequest) {
     });
     if (!result.count) return apiErrors.conflict('Password already changed. Sign in again.');
     return successResponse({ changed: true });
-  } catch {
+  } catch (error) {
     // Database errors can include query parameters. Keep credentials out of logs.
+    logError('Password change failed', { type: error instanceof Error ? error.name : 'Unknown' });
     return apiErrors.internalError('Failed to change password.');
   }
 }

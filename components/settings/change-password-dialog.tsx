@@ -41,8 +41,8 @@ export function ChangePasswordDialog() {
         body: JSON.stringify({ currentPassword, newPassword }),
       });
       if (!response.ok) {
-        const body = await response.json();
-        setError(body.error || 'Could not change password.');
+        const body = await response.json().catch(() => null);
+        setError(body?.error || 'Could not change password. Try again later.');
         setSaving(false);
         return;
       }
