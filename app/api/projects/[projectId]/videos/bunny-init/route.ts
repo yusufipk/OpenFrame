@@ -97,11 +97,26 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         grant.targetVideoId
       );
       if (!editable) return apiErrors.forbidden();
-      const attached = await db.videoVersion.findFirst({
-        where: { providerId: 'bunny', videoId },
-        select: { id: true },
-      });
-      if (attached) return apiErrors.conflict('Upload already completed');
+      // A cancelled upload still has a valid signature. On metered hosts the
+      // reservation is released on cancel, so it must still exist to mint a URL.
+      const [attached, active] = await Promise.all([
+        db.videoVersion.findFirst({
+          where: { providerId: 'bunny', videoId },
+          select: { id: true },
+        }),
+        grant.reservationId
+          ? db.uploadReservation.findFirst({
+              where: {
+                id: grant.reservationId,
+                billedUserId: editable.workspace.ownerId,
+                purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
+                expiresAt: { gt: new Date() },
+              },
+              select: { id: true },
+            })
+          : true,
+      ]);
+      if (attached || !active) return apiErrors.conflict('Upload no longer pending');
       const presignedPutUrl = await createReviewPut(videoId, previewSizeBytes);
       if (!presignedPutUrl) return apiErrors.badRequest('Invalid preview upload');
       return withCacheControl(successResponse({ presignedPutUrl }), 'private, no-store');

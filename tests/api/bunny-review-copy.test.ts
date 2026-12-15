@@ -1,4 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { UPLOAD_RESERVATION_PURPOSES } from '@/lib/storage-quota';
+import { createUploadReservation } from '../factories';
 import { db } from '@/lib/db';
 import { POST as init } from '@/app/api/projects/[projectId]/videos/bunny-init/route';
 import { GET as playback } from '@/app/api/versions/[versionId]/playback/route';
@@ -38,13 +40,14 @@ afterEach(() => {
 async function setup() {
   const { owner, project } = await seedProject({ visibility: 'PRIVATE' });
   const video = await createVideo({ projectId: project.id });
-  const grant = (bytes = 8000000000) =>
+  const grant = (bytes = 8000000000, reservationId?: string) =>
     createBunnyUploadToken({
       userId: owner.id,
       projectId: project.id,
       videoId,
       targetVideoId: video.id,
       declaredSizeBytes: BigInt(bytes),
+      reservationId,
     });
   const put = (token: string, bytes = 8000, id = videoId) =>
     callRoute(
@@ -68,6 +71,20 @@ async function setup() {
   return { owner, project, video, grant, put, attach };
 }
 describe('temporary review copies', () => {
+  it('stops issuing upload URLs as soon as a reserved upload is cancelled', async () => {
+    const { owner, grant, put } = await setup();
+    signedInAs(owner);
+    const reservation = await createUploadReservation({
+      billedUserId: owner.id,
+      sizeBytes: BigInt(8000000000),
+      purpose: UPLOAD_RESERVATION_PURPOSES.BUNNY,
+    });
+    const token = grant(8000000000, reservation.id);
+    expect((await put(token)).status).toBe(200);
+    await db.uploadReservation.delete({ where: { id: reservation.id } });
+    expect((await put(token)).status).toBe(409);
+    expect(createPresignedVideoPutUrl).toHaveBeenCalledOnce();
+  });
   it('requires the uploading user, matching grant, and a bounded preview for a large upload', async () => {
     const { put, grant, owner, attach } = await setup();
     const token = grant();
