@@ -1,5 +1,6 @@
 'use client';
 
+import { LocalUploadPreview } from '@/components/local-upload-preview';
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { useRouter } from 'next/navigation';
 import Link from 'next/link';
@@ -811,6 +812,11 @@ export default function NewVideoPageClient({
               </p>
             )}
 
+            {isUploadingFile &&
+              selectedFiles[Math.max(0, currentUploadIndex - 1)] &&
+              !isImageFile(selectedFiles[Math.max(0, currentUploadIndex - 1)]) && (
+                <LocalUploadPreview file={selectedFiles[Math.max(0, currentUploadIndex - 1)]} />
+              )}
             {uploadStatus && (
               <div className="space-y-2">
                 <p className="text-sm text-muted-foreground">{uploadStatus}</p>

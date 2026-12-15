@@ -11,6 +11,8 @@ import {
   type RefObject,
 } from 'react';
 import Hls, { type Level } from 'hls.js';
+import { localReviewFile } from '@/lib/client/local-review';
+import { startReviewPreview } from '@/components/video-page/hooks/review-preview';
 import { toast } from 'sonner';
 import type { AnnotationStroke } from '@/components/annotation-canvas';
 import type {
@@ -230,6 +232,7 @@ export function useVideoPlayer({
     bunnySourcePreference === 'original' && !autoOriginalAllowed && !originalPickedHere
       ? 'auto'
       : bunnySourcePreference;
+  const [previewSource, setPreviewSource] = useState<'local' | 'server' | null>(null);
   const [activeBunnySource, setActiveBunnySource] = useState<'hls' | 'original'>('hls');
   const [autoPlaysOriginal, setAutoPlaysOriginal] = useState(false);
   const bunnySwitchToHlsRef = useRef<(() => void) | null>(null);
@@ -239,7 +242,6 @@ export function useVideoPlayer({
   const [isBunnyPortraitSource, setIsBunnyPortraitSource] = useState(false);
   const [bunnyPortraitFrameWidth, setBunnyPortraitFrameWidth] = useState<number>(0);
   const { cursorIdle, handleVideoMouseMove, handleVideoMouseLeave } = useCursorIdle(isPlaying);
-  const bunnyRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const bunnyFrameCallbackIdRef = useRef<number | null>(null);
   const bunnyFrameSampleRef = useRef<{ mediaTime: number; presentedFrames: number } | null>(null);
   const [isFullscreenMode, setIsFullscreenMode] = useState(false);
@@ -398,6 +400,8 @@ export function useVideoPlayer({
     const currentVersionKey = `${activeProviderId ?? 'none'}:${activeVersionId ?? 'none'}`;
     const versionChanged = previousVersionKeyRef.current !== currentVersionKey;
     previousVersionKeyRef.current = currentVersionKey;
+    if (versionChanged) bunnySourceSwitchResumeRef.current = null;
+    setPreviewSource(null);
 
     setIsReady(false);
     setBunnyPlaybackState('none');
@@ -432,10 +436,6 @@ export function useVideoPlayer({
         /* ignore */
       }
       hlsRef.current = null;
-    }
-    if (bunnyRetryTimerRef.current) {
-      clearTimeout(bunnyRetryTimerRef.current);
-      bunnyRetryTimerRef.current = null;
     }
     stopBunnyFrameTracking();
     // A Bunny version has no URL until its signed grant arrives; this effect runs
@@ -520,28 +520,10 @@ export function useVideoPlayer({
           !!bunnyOriginalUrl &&
           (activeVersionDurationRef.current === null ||
             activeVersionDurationRef.current <= SHORT_CLIP_ORIGINAL_MAX_SECONDS);
-        let sourceMode: 'hls' | 'original' =
+        let sourceMode: 'hls' | 'original' | 'preview' =
           effectiveSourcePreference === 'original' || autoTriesOriginal ? 'original' : 'hls';
-        // True while the original is playing because it was chosen (by the viewer or by
-        // Auto for a short clip), as opposed to Early-Play standing in for a cut that is
-        // still encoding. A chosen original that fails falls back to the renditions; the
-        // stand-in keeps retrying, because the renditions are not there yet.
-        let originalIsChosen = sourceMode === 'original';
+        let stopPreview: (() => void) | undefined;
         let isAutoOriginal = autoTriesOriginal;
-        const clearRetryTimer = () => {
-          if (bunnyRetryTimerRef.current) {
-            clearTimeout(bunnyRetryTimerRef.current);
-            bunnyRetryTimerRef.current = null;
-          }
-        };
-        const scheduleRetry = (retryFn: () => void) => {
-          clearRetryTimer();
-          bunnyRetryTimerRef.current = setTimeout(() => {
-            if (!destroyed) {
-              retryFn();
-            }
-          }, 3000);
-        };
         const getRetryUrl = (baseUrl: string) => {
           retryAttempt += 1;
           const separator = baseUrl.includes('?') ? '&' : '?';
@@ -600,29 +582,49 @@ export function useVideoPlayer({
           });
           return true;
         };
-        const activateOriginalFallback = (): boolean => {
-          if (!bunnyOriginalUrl) return false;
-          sourceMode = 'original';
-          originalIsChosen = false;
-          isAutoOriginal = false;
-          setActiveBunnySource('original');
-          setAutoPlaysOriginal(false);
+        const waitForStream = () => {
+          if (destroyed || sourceMode === 'preview' || !activeVersionId) return;
+          sourceMode = 'preview';
           usingHlsJs = false;
-          clearRetryTimer();
-          if (hlsRef.current) {
-            try {
-              hlsRef.current.destroy();
-            } catch {
-              /* ignore */
-            }
-            hlsRef.current = null;
-          }
+          hlsInstance?.destroy();
+          hlsRef.current = null;
           hlsInstance = null;
-          setSelectedQualityLevel(-2);
+          videoEl.removeAttribute('src');
+          videoEl.load();
+          setQualityOptions([]);
+          setSelectedQualityLevel(-1);
+          setAutoPlaysOriginal(false);
           setBunnyPlaybackState('processing');
           setIsReady(false);
-          retryOriginalLoad();
-          return true;
+          stopPreview = startReviewPreview({
+            video: videoEl,
+            versionId: activeVersionId,
+            useHlsJs,
+            playlist: () => getRetryUrl(currentPlaylistUrl()),
+            refresh: () => void bunnySourceRef.current?.refresh(),
+            onSource: (source) => {
+              setPreviewSource(source);
+              if (!source) setIsReady(false);
+            },
+            onReady: () => {
+              if (destroyed) return;
+              if (videoEl.readyState >= HTMLMediaElement.HAVE_METADATA) {
+                bunnySourceSwitchResumeRef.current = {
+                  time: videoEl.currentTime || 0,
+                  wasPlaying: !videoEl.paused,
+                };
+              }
+              stopPreview?.();
+              stopPreview = undefined;
+              setPreviewSource(null);
+              setVideoDuration(0);
+              cachedDuration = 0;
+              setIsReady(false);
+              videoEl.removeAttribute('src');
+              videoEl.load();
+              startHlsPlayback();
+            },
+          });
         };
 
         const syncDuration = () => {
@@ -674,9 +676,8 @@ export function useVideoPlayer({
         };
 
         const onLoadedMetadata = () => {
-          if (destroyed) return;
-          clearRetryTimer();
-          if (sourceMode === 'original' && originalIsChosen) {
+          if (destroyed || (sourceMode === 'preview' && !videoEl.videoWidth)) return;
+          if (sourceMode === 'original') {
             // A container the browser opens but whose video track it cannot decode (a
             // ProRes .mov in Chrome, say) reports no picture size and plays sound only.
             const cannotShowPicture = videoEl.videoWidth === 0 || videoEl.videoHeight === 0;
@@ -692,11 +693,9 @@ export function useVideoPlayer({
           if (sourceMode === 'original') {
             setSelectedQualityLevel(isAutoOriginal ? -1 : -2);
             setAutoPlaysOriginal(isAutoOriginal);
-            if (originalIsChosen) loadRenditionOptions();
+            loadRenditionOptions();
           }
-          setBunnyPlaybackState(
-            sourceMode === 'original' && !originalIsChosen ? 'processing' : 'none'
-          );
+          setBunnyPlaybackState(sourceMode === 'preview' ? 'processing' : 'none');
           if (videoEl.videoWidth > 0 && videoEl.videoHeight > 0) {
             setIsBunnyPortraitSource(videoEl.videoHeight > videoEl.videoWidth);
           }
@@ -730,7 +729,7 @@ export function useVideoPlayer({
 
         const onPlay = () => {
           setIsPlaying(true);
-          if (sourceMode !== 'original') {
+          if (sourceMode === 'hls') {
             setBunnyPlaybackState('none');
           }
           syncDuration();
@@ -764,8 +763,8 @@ export function useVideoPlayer({
         };
         const onVideoError = () => {
           if (destroyed) return;
-          if (usingHlsJs) return;
-          if (sourceMode === 'original' && originalIsChosen) {
+          if (usingHlsJs || sourceMode === 'preview') return;
+          if (sourceMode === 'original') {
             const code = videoEl.error?.code;
             if (code === MediaError.MEDIA_ERR_DECODE) {
               leaveOriginalForHls('decode');
@@ -785,7 +784,7 @@ export function useVideoPlayer({
               .then((response) => response.ok)
               .catch(() => false)
               .then((reachable) => {
-                if (destroyed || sourceMode !== 'original' || !originalIsChosen) return;
+                if (destroyed || sourceMode !== 'original') return;
                 if (reachable) {
                   leaveOriginalForHls('decode');
                   return;
@@ -802,16 +801,7 @@ export function useVideoPlayer({
             setBunnyPlaybackState('error');
             return;
           }
-          if (sourceMode === 'hls') {
-            if (activateOriginalFallback()) return;
-            setIsReady(false);
-            setBunnyPlaybackState('processing');
-            scheduleRetry(retryNativeLoad);
-            return;
-          }
-          setIsReady(false);
-          setBunnyPlaybackState('processing');
-          scheduleRetry(retryOriginalLoad);
+          waitForStream();
         };
 
         videoEl.addEventListener('loadedmetadata', onLoadedMetadata);
@@ -883,14 +873,13 @@ export function useVideoPlayer({
             hls.attachMedia(videoEl);
 
             hls.on(Hls.Events.MEDIA_ATTACHED, () => {
-              if (!destroyed) {
-                hls.loadSource(currentPlaylistUrl());
+              if (!destroyed && hlsInstance === hls) {
+                hls.loadSource(getRetryUrl(currentPlaylistUrl()));
               }
             });
 
             hls.on(Hls.Events.MANIFEST_PARSED, (_, data) => {
-              if (destroyed) return;
-              clearRetryTimer();
+              if (destroyed || hlsInstance !== hls) return;
               setBunnyPlaybackState('none');
               configureHlsLevels(data.levels);
               setIsReady(true);
@@ -898,7 +887,7 @@ export function useVideoPlayer({
             });
 
             hls.on(Hls.Events.ERROR, (_, data) => {
-              if (destroyed) return;
+              if (destroyed || hlsInstance !== hls) return;
               const responseCode = (data as { response?: { code?: number } }).response?.code;
               const isManifestLoadFailure =
                 data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR ||
@@ -927,12 +916,7 @@ export function useVideoPlayer({
                 // before playback started (a tab left open overnight). Ask for a fresh
                 // grant; the hook throttles this, and the retries pick it up.
                 if (responseCode === 403) void bunnySourceRef.current?.refresh();
-                if (activateOriginalFallback()) {
-                  return;
-                }
-                setIsReady(false);
-                setBunnyPlaybackState('processing');
-                scheduleRetry(retryHlsLoad);
+                waitForStream();
                 return;
               }
 
@@ -951,7 +935,7 @@ export function useVideoPlayer({
               }
             });
           } else if (videoEl.canPlayType('application/vnd.apple.mpegurl')) {
-            videoEl.src = currentPlaylistUrl();
+            videoEl.src = getRetryUrl(currentPlaylistUrl());
             videoEl.load();
           } else {
             setBunnyPlaybackState('error');
@@ -973,7 +957,7 @@ export function useVideoPlayer({
               wasPlaying: !videoEl.paused,
             };
           }
-          if (reason === 'decode' && originalIsChosen && !isAutoOriginal) {
+          if (reason === 'decode' && !isAutoOriginal) {
             originalDecodeFailedRef.current = true;
             // Once per page: a remembered Original that never decodes here (ProRes in
             // Chrome, say) would otherwise repeat this on every video.
@@ -984,9 +968,7 @@ export function useVideoPlayer({
               );
             }
           }
-          originalIsChosen = false;
           isAutoOriginal = false;
-          clearRetryTimer();
           setAutoPlaysOriginal(false);
           setIsReady(false);
           videoEl.removeAttribute('src');
@@ -1011,7 +993,6 @@ export function useVideoPlayer({
                 preferredHeightRef.current !== null ||
                 (pendingHlsQualityRef.current ?? -1) >= 0;
               if (renditionPicked || !(size > 0) || size > AUTO_ORIGINAL_MAX_BYTES) {
-                originalIsChosen = false;
                 isAutoOriginal = false;
                 startHlsPlayback();
                 return;
@@ -1021,7 +1002,13 @@ export function useVideoPlayer({
             });
         };
 
-        if (sourceMode === 'original' && bunnyOriginalUrl) {
+        if (
+          effectiveSourcePreference === 'auto' &&
+          activeVersionId &&
+          localReviewFile(activeVersionId)
+        ) {
+          waitForStream();
+        } else if (sourceMode === 'original' && bunnyOriginalUrl) {
           if (isAutoOriginal) {
             startAutoOriginal();
           } else {
@@ -1061,7 +1048,7 @@ export function useVideoPlayer({
           },
           destroy: () => {
             destroyed = true;
-            clearRetryTimer();
+            stopPreview?.();
             stopBunnyFrameTracking();
             videoEl.removeEventListener('loadedmetadata', onLoadedMetadata);
             videoEl.removeEventListener('play', onPlay);
@@ -1242,10 +1229,6 @@ export function useVideoPlayer({
           /* ignore */
         }
         hlsRef.current = null;
-      }
-      if (bunnyRetryTimerRef.current) {
-        clearTimeout(bunnyRetryTimerRef.current);
-        bunnyRetryTimerRef.current = null;
       }
       stopBunnyFrameTracking();
     };
@@ -1897,7 +1880,9 @@ export function useVideoPlayer({
     currentTime,
     setCurrentTime,
     videoDuration,
-    durationVersionId: durationMeasurement.versionId,
+    // An event playlist grows as the encoder runs. Its current end is not the cut length.
+    durationVersionId: previewSource === 'server' ? null : durationMeasurement.versionId,
+    previewSource,
     setVideoDuration,
     isPlaying,
     isLoopEnabled,

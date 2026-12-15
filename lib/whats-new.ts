@@ -16,6 +16,12 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    date: '2026-12-15',
+    title: 'Start reviewing during processing',
+    description:
+      'Preview supported files as they upload. On large cuts, you can start with a lighter preview and keep your place when streaming is ready.',
+  },
+  {
     date: '2026-10-29',
     title: 'Send your timeline markers back as comments',
     description:

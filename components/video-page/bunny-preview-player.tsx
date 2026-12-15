@@ -246,27 +246,6 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
         return true;
       };
 
-      const activateOriginalFallback = (): boolean => {
-        if (!originalUrl) return false;
-        sourceMode = 'original';
-        usingHlsJs = false;
-        clearRetryTimer();
-        if (hlsRef.current) {
-          try {
-            hlsRef.current.destroy();
-          } catch {
-            /* ignore */
-          }
-          hlsRef.current = null;
-        }
-        hlsInstance = null;
-        setSelectedQualityLevel(-2);
-        setBunnyPlaybackState('processing');
-        setIsReady(false);
-        retryOriginalLoad();
-        return true;
-      };
-
       const syncDuration = () => {
         if (Number.isFinite(videoEl.duration) && videoEl.duration > 0) {
           cachedDuration = videoEl.duration;
@@ -368,7 +347,6 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
           return;
         }
         if (sourceMode === 'hls') {
-          if (activateOriginalFallback()) return;
           setIsReady(false);
           setBunnyPlaybackState('processing');
           scheduleRetry(retryNativeLoad);
@@ -469,9 +447,6 @@ export const BunnyPreviewPlayer = forwardRef<BunnyPreviewPlayerHandle, BunnyPrev
             // Either still encoding or a grant that expired before playback started;
             // the hook throttles the refresh and the retries pick it up.
             if (responseCode === 403) void bunnyPlaybackRef.current.refresh();
-            if (activateOriginalFallback()) {
-              return;
-            }
             setIsReady(false);
             setBunnyPlaybackState('processing');
             scheduleRetry(retryHlsLoad);

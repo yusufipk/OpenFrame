@@ -1,5 +1,6 @@
 'use client';
 
+import { rememberLocalReview } from '@/lib/client/local-review';
 import { cleanupPendingR2VideoUpload, uploadVideoToR2 } from '@/lib/client/r2-video-upload';
 import type { DirectUploadProvider } from '@/components/video-page/types';
 import { apiRequestError } from '@/lib/client/api-error';
@@ -81,7 +82,8 @@ async function saveUploadedVideo(
   projectId: string,
   targetVideoId: string | null,
   newFile: Record<string, unknown>,
-  version: Record<string, unknown>
+  version: Record<string, unknown>,
+  localFile?: File
 ): Promise<void> {
   const response = await fetch(
     targetVideoId
@@ -93,13 +95,18 @@ async function saveUploadedVideo(
       body: JSON.stringify(targetVideoId ? { ...version, setActive: true } : newFile),
     }
   );
-  const payload = (await response.json().catch(() => null)) as { error?: string } | null;
+  const payload = (await response.json().catch(() => null)) as {
+    error?: string;
+    data?: { id?: string; versions?: { id?: string }[] };
+  } | null;
   if (!response.ok) {
     throw apiRequestError(
       payload,
       targetVideoId ? 'Failed to create version' : 'Failed to create video'
     );
   }
+  const versionId = targetVideoId ? payload?.data?.id : payload?.data?.versions?.[0]?.id;
+  if (versionId && localFile) rememberLocalReview(versionId, localFile);
 }
 
 export async function uploadProjectVideo(
@@ -265,7 +272,8 @@ export async function uploadProjectVideo(
       projectId,
       targetVideoId,
       { ...shared, folderId, title, description, videoId },
-      { ...shared, providerVideoId: videoId, versionLabel }
+      { ...shared, providerVideoId: videoId, versionLabel },
+      file
     );
 
     pendingCleanup = null;

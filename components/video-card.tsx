@@ -1,5 +1,6 @@
 'use client';
 
+import { LocalUploadPreview } from '@/components/local-upload-preview';
 import { withRetryParam } from '@/lib/client/video-thumbnail';
 import { useState } from 'react';
 import Link from 'next/link';
@@ -584,7 +585,7 @@ export function VideoCard({
           }
         }}
       >
-        <DialogContent>
+        <DialogContent className="max-h-[90dvh] overflow-y-auto">
           <DialogHeader>
             <DialogTitle>Add New Version</DialogTitle>
             <DialogDescription>
@@ -648,6 +649,9 @@ export function VideoCard({
                   <AlertCircle className="h-4 w-4" />
                   {versionUrlError}
                 </p>
+              )}
+              {isCreatingVersion && video.mediaType !== 'IMAGE' && (
+                <LocalUploadPreview file={versionFile} />
               )}
               {video.mediaType !== 'IMAGE' && versionSource && !versionFile && (
                 <p className="text-sm text-green-600 flex items-center gap-1">

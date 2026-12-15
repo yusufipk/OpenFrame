@@ -20,6 +20,7 @@
  * byte moves. See docs/google-drive-import.md.
  */
 
+import { queueBunnyReview } from '@/lib/bunny-review';
 import { randomUUID } from 'crypto';
 import type { DriveImport, DriveImportBackend, DriveImportStatus } from '@prisma/client';
 import type { NextResponse } from 'next/server';
@@ -885,6 +886,8 @@ export async function finalizeDriveImport(importId: string): Promise<void> {
 async function announceImport(row: DriveImport, created: FinalizedImport): Promise<void> {
   // A browser upload of an attachment announces nothing either.
   if (!created.versionId) return;
+  if (row.backend === 'BUNNY' && row.bunnyVideoId)
+    queueBunnyReview(row.bunnyVideoId, row.sizeBytes);
   const [project, actor, video] = await Promise.all([
     db.project.findUnique({ where: { id: row.projectId }, select: { ownerId: true, name: true } }),
     db.user.findUnique({ where: { id: row.userId }, select: { name: true } }),

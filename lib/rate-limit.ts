@@ -104,6 +104,8 @@ export const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
   'project-download': { windowMs: 60 * 1000, maxRequests: 3 }, // 3 per minute
   // Signed Bunny playback URLs: one per opened player plus a refresh every few hours.
   // A compare page opens two and an office shares one IP, so the bound is generous.
+  // A growing playlist and four-second segments share this bucket across an office.
+  'review-preview': { windowMs: 60 * 1000, maxRequests: 600 },
   'media-playback': { windowMs: 60 * 1000, maxRequests: 120 }, // 120 per minute
 
   // Email verification

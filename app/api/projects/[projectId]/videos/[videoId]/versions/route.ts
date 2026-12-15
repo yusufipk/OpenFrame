@@ -1,3 +1,4 @@
+import { queueBunnyReview } from '@/lib/bunny-review';
 import { getSession, withApiToken } from '@/lib/api-tokens';
 import { contentTransaction, ContentError } from '@/lib/content-mutations';
 import { checkVideoAccess } from '@/lib/content-access';
@@ -315,6 +316,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         },
       });
     });
+
+    if (version.providerId === 'bunny') queueBunnyReview(version.videoId, versionSizeBytes);
 
     // Notify everyone who can see the video (fire-and-forget, skips the uploader)
     const baseUrl = process.env.NEXTAUTH_URL || '';

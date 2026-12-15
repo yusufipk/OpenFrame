@@ -1,5 +1,6 @@
 'use client';
 
+import { rememberLocalReview } from '@/lib/client/local-review';
 import { useState, type Dispatch, type SetStateAction } from 'react';
 import { toast } from 'sonner';
 import * as tus from 'tus-js-client';
@@ -273,6 +274,9 @@ export function useVersionActions({
 
       const versionData = await res.json();
       const newVersion = versionData.data;
+      if (mode === 'file' && versionFile && finalProviderId === 'bunny') {
+        rememberLocalReview(newVersion.id, versionFile);
+      }
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));

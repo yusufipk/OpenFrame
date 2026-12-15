@@ -1,5 +1,6 @@
 'use client';
 
+import { LocalUploadPreview } from '@/components/local-upload-preview';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useRouter } from 'next/navigation';
@@ -640,7 +641,7 @@ export function VideoDragDropUploader({
           setDialogOpen(open);
         }}
       >
-        <DialogContent className="border-2 border-border bg-background text-foreground sm:max-w-xl">
+        <DialogContent className="max-h-[90dvh] overflow-y-auto border-2 border-border bg-background text-foreground sm:max-w-xl">
           <DialogHeader className="space-y-1">
             <DialogTitle className="text-2xl font-bold">
               {needsProjectSelection
@@ -785,6 +786,12 @@ export function VideoDragDropUploader({
                   <Loader2 className="h-4 w-4 animate-spin" />
                   {uploadStatus || 'Uploading...'}
                 </p>
+                <LocalUploadPreview
+                  file={
+                    queue.find((item) => item.status === 'uploading' && !isImageFile(item.file))
+                      ?.file
+                  }
+                />
                 {uploadProgress > 0 && uploadProgress < 100 && (
                   <div className="h-2 w-full rounded-full bg-secondary">
                     <div
