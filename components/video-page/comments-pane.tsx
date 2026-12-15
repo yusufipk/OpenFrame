@@ -797,11 +797,15 @@ export const CommentsPane = memo(function CommentsPane({
                       <div className="mb-2">
                         {comment.content && (
                           <p className="text-sm mb-2 whitespace-pre-wrap break-words">
-                            <CommentRichText
-                              text={comment.content}
-                              onAssetMentionClick={onAssetMentionClick}
-                              assets={assets}
-                            />
+                            {uploading ? (
+                              comment.content
+                            ) : (
+                              <CommentRichText
+                                text={comment.content}
+                                onAssetMentionClick={onAssetMentionClick}
+                                assets={assets}
+                              />
+                            )}
                           </p>
                         )}
                         <CommentImageGallery

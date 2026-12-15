@@ -779,6 +779,9 @@ export function VideoPageContent({
     if (!player?.videoWidth || !isReady || !content || draft?.saving) return;
     const timestamp = player.currentTime;
     if (
+      !Number.isFinite(timestamp) ||
+      timestamp < 0 ||
+      content.includes('\0') ||
       timestamp >= 86400 ||
       content.length > MAX_UPLOAD_COMMENT_LENGTH ||
       (draft?.comments.length ?? 0) >= MAX_UPLOAD_COMMENTS

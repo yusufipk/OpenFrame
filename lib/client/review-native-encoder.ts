@@ -67,6 +67,7 @@ export async function encodeReviewFrames(
         }
         if (!frame) throw new Error('Native video playback failed');
         const time = frame.timestamp / 1e6;
+        if (!Number.isFinite(time) || time < 0) throw new Error('Invalid video timestamp');
         if (previous < 0) {
           if (time > 0.5) throw new Error('Missing start of video');
           output.addVideoTrack(videoSource);
@@ -87,5 +88,7 @@ export async function encodeReviewFrames(
       void receive(event).catch(reject);
     };
     self.postMessage({ readFrames: true });
+  }).finally(() => {
+    self.onmessage = null;
   });
 }
