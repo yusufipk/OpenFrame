@@ -309,7 +309,7 @@ export function useVersionActions({
         );
       }
       if (mode === 'file' && versionFile)
-        finishReview(versionFile, true, newVersion.id, finalProviderId === 'r2');
+        finishReview(versionFile, true, newVersion, finalProviderId === 'r2');
       setVideo((prev) => {
         if (!prev) return prev;
         const updatedVersions = prev.versions.map((v) => ({ ...v, isActive: false }));

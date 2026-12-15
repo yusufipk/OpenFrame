@@ -32,25 +32,40 @@ export function freezeReview(file?: File | null) {
   return comments?.length ? comments : undefined;
 }
 
-const handoffs = new Map<string, { draft?: string; time?: number }>();
-export function takeUploadDraft(version: string) {
-  const entry = handoffs.get(version);
-  const text = entry?.draft;
-  if (entry) entry.draft = undefined;
-  return text;
-}
-export function takeR2Time(version: string) {
-  const entry = handoffs.get(version);
-  const time = entry?.time;
-  if (entry) entry.time = undefined;
-  return time;
-}
+type Handoff = { owner: string; draft?: string; time?: number };
+const handoffs = new Map<string, Handoff>();
 
-export function finishReview(file: File, saved: boolean, version?: string, r2 = false) {
+export function clearUploadHandoffs() {
+  handoffs.clear();
+}
+function takeField<K extends 'time' | 'draft'>(
+  version: string,
+  owner: string,
+  field: K
+): Handoff[K] | undefined {
+  const entry = handoffs.get(version);
+  if (!owner || entry?.owner !== owner) return;
+  const value = entry[field];
+  delete entry[field];
+  if (!entry.draft && !entry.time) handoffs.delete(version);
+  return value;
+}
+export const takeUploadDraft = (version: string, owner: string) =>
+  takeField(version, owner, 'draft');
+export const takeR2Time = (version: string, owner: string) => takeField(version, owner, 'time');
+
+export function finishReview(
+  file: File,
+  saved: boolean,
+  savedVersion?: { id?: string; uploadedById?: string },
+  r2 = false
+) {
   if (saved) {
+    const version = savedVersion?.id;
+    const owner = savedVersion?.uploadedById;
     const review = reviews.get(file);
-    if (version && review && (review.draft || (r2 && review.time))) {
-      const entry = { draft: review.draft, time: r2 ? review.time : undefined };
+    if (version && owner && review && (review.draft || (r2 && review.time))) {
+      const entry = { owner, draft: review.draft, time: r2 ? review.time : undefined };
       handoffs.set(version, entry);
       setTimeout(() => {
         if (handoffs.get(version) === entry) handoffs.delete(version);

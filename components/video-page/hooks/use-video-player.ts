@@ -1194,8 +1194,8 @@ export function useVideoPlayer({
             }
             const time = readReview(uploadFile)?.time;
             if (time && time < videoEl.duration) videoEl.currentTime = time;
-          } else if (activeVersionId) {
-            const time = takeR2Time(activeVersionId);
+          } else if (activeVersionId && reviewOwner) {
+            const time = takeR2Time(activeVersionId, reviewOwner);
             if (time && time < videoEl.duration) videoEl.currentTime = time;
           }
           setBunnyPlaybackState('none');

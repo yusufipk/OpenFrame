@@ -1,4 +1,10 @@
 import {
+  finishReview,
+  updateReview,
+  takeUploadDraft,
+  takeR2Time,
+} from '@/lib/client/upload-review';
+import {
   localReviewFile,
   rememberLocalReview,
   clearLocalReviews,
@@ -12,6 +18,25 @@ describe('reload bridge', () => {
     clearReviewTickets();
     vi.useRealTimers();
     vi.unstubAllGlobals();
+  });
+  it('returns private draft and position only to the uploader and clears both at logout', () => {
+    const file = new File(['clip'], 'cut.mp4');
+    const save = () => {
+      updateReview(file, { draft: 'unsent', time: 14 });
+      finishReview(file, true, { id: 'v', uploadedById: 'owner' }, true);
+    };
+    save();
+    for (const other of ['', 'other']) {
+      expect(takeUploadDraft('v', other)).toBeUndefined();
+      expect(takeR2Time('v', other)).toBeUndefined();
+    }
+    expect(takeUploadDraft('v', 'owner')).toBe('unsent');
+    expect(takeR2Time('v', 'owner')).toBe(14);
+    expect(takeUploadDraft('v', 'owner')).toBeUndefined();
+    save();
+    clearLocalReviews();
+    expect(takeUploadDraft('v', 'owner')).toBeUndefined();
+    expect(takeR2Time('v', 'owner')).toBeUndefined();
   });
   it('does not read or rebind an upload from a different account', () => {
     const file = new File(['clip'], 'cut.mov');

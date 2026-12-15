@@ -1,4 +1,5 @@
 'use client';
+import { clearUploadHandoffs } from './upload-review';
 
 import {
   clearReviewTickets,
@@ -77,6 +78,7 @@ export function takeUploadTime(versionId: string, owner: string) {
 }
 
 function clearReviews() {
+  clearUploadHandoffs();
   for (const id of recent.keys()) forgetLocalReview(id);
   clearReviewTickets();
   window.dispatchEvent(new Event('openframe:reviews-cleared'));

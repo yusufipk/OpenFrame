@@ -120,7 +120,7 @@ async function saveUploadedVideo(
   const reviewed = readReview(localFile);
   if (versionId && bunny && savedVersion.uploadedById)
     rememberLocalReview(versionId, savedVersion.uploadedById, localFile, reviewed?.time);
-  finishReview(localFile, true, versionId, !bunny);
+  finishReview(localFile, true, savedVersion, !bunny);
   return targetVideoId ?? payload?.data?.id;
 }
 

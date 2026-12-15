@@ -778,17 +778,17 @@ export function VideoPageContent({
     ? (draft: string) => updateReview(upload.file, { draft })
     : setSavedText;
   useEffect(() => {
-    if (!activeVersionId || mode !== 'dashboard') return;
+    if (!activeVersionId || mode !== 'dashboard' || !currentUserId) return;
     let active = true;
     queueMicrotask(() => {
       if (!active) return;
-      const draft = takeUploadDraft(activeVersionId);
+      const draft = takeUploadDraft(activeVersionId, currentUserId);
       if (draft) setSavedText((previous) => (previous ? previous + '\n' + draft : draft));
     });
     return () => {
       active = false;
     };
-  }, [activeVersionId, mode, setSavedText]);
+  }, [activeVersionId, currentUserId, mode, setSavedText]);
 
   function addUploadComment() {
     if (!upload) return;
