@@ -5,11 +5,15 @@ import {
   getVideoMimeFromExtension,
 } from '@/lib/video-upload-validation';
 
+function localVideoType(file: File) {
+  const extension = getVideoExtensionFromFileName(file.name);
+  return extension && getVideoMimeFromExtension(extension);
+}
+
 // A file picker or a drop can supply any MIME type. A Blob slice shares the
 // file bytes but exposes only a known video type, even when opened separately.
 export function localVideoUrl(file: File): string | undefined {
-  const extension = getVideoExtensionFromFileName(file.name);
-  const type = extension && getVideoMimeFromExtension(extension);
+  const type = localVideoType(file);
   if (!type) return;
   const url = URL.createObjectURL(file.slice(0, file.size, type));
   // A local object URL has one opaque ID under the current origin. Never
@@ -33,6 +37,7 @@ export function forgetLocalReview(versionId: string) {
 
 export function rememberLocalReview(versionId: string, file: File) {
   forgetLocalReview(versionId);
+  if (!localVideoType(file)) return;
   const oldest = recent.keys().next().value;
   if (recent.size >= 8 && oldest) forgetLocalReview(oldest);
   recent.set(versionId, {

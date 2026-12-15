@@ -64,7 +64,10 @@ describe('review preview', () => {
     const create = vi.spyOn(URL, 'createObjectURL');
     expect(localVideoUrl(new File(['abc'], 'page.html', { type: 'video/mp4' }))).toBeUndefined();
     expect(create).not.toHaveBeenCalled();
-    localVideoUrl(new File(['abc'], 'cut.MP4', { type: 'text/html' }));
+    expect(localVideoUrl(new File(['abc'], 'cut.MP4', { type: 'text/html' }))).toBe(
+      `blob:${window.location.origin}/local`
+    );
+    expect(revoke).not.toHaveBeenCalled();
     expect(create).toHaveBeenCalledWith(expect.objectContaining({ type: 'video/mp4', size: 3 }));
   });
 
@@ -76,6 +79,19 @@ describe('review preview', () => {
     vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce(url);
     expect(localVideoUrl(file)).toBeUndefined();
     expect(revoke).toHaveBeenCalledWith(url);
+  });
+
+  it('does not keep unsupported uploads or delay the stream after rejecting a local URL', async () => {
+    rememberLocalReview('v1', new File(['video'], 'cut.flv', { type: 'video/x-flv' }));
+    expect(localReviewFile('v1')).toBeUndefined();
+    rememberLocalReview('v1', file);
+    vi.spyOn(URL, 'createObjectURL').mockReturnValueOnce('https://example.org/wrong');
+    ready = true;
+    open('v1');
+    await vi.advanceTimersByTimeAsync(0);
+    expect(localReviewFile('v1')).toBeUndefined();
+    expect(onLocal).not.toHaveBeenCalled();
+    expect(onReady).toHaveBeenCalledOnce();
   });
 
   it('backs off when the manifest exists but a rendition failed to load', async () => {
@@ -152,9 +168,18 @@ describe('review preview', () => {
 
   it('never attaches another version’s file or acts on a late probe after teardown', async () => {
     rememberLocalReview('v1', file);
-    ready = true;
+    let finish!: (response: Response) => void;
+    const held = new Promise<Response>((resolve) => {
+      finish = resolve;
+    });
+    vi.mocked(fetch).mockImplementation(async (input) =>
+      input === manifest ? held : Response.json({ data: { listening: false } })
+    );
     const video = open('v2');
+    await vi.advanceTimersByTimeAsync(4000);
+    expect(fetch).toHaveBeenCalledWith(manifest, expect.anything());
     stop?.();
+    finish(new Response('#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=800000\n360p/video.m3u8'));
     await vi.advanceTimersByTimeAsync(8000);
     expect(onReady).not.toHaveBeenCalled();
     expect(onLocal).not.toHaveBeenCalled();

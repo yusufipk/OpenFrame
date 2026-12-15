@@ -21,6 +21,7 @@ export function startReviewPreview({
 }) {
   const file = localReviewFile(versionId);
   let url = file && localVideoUrl(file);
+  if (file && !url) forgetLocalReview(versionId);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
   let checking = false;
@@ -68,6 +69,8 @@ export function startReviewPreview({
     checking = false;
     if (signal.aborted) return;
     if (available) {
+      controller.abort();
+      clearTimeout(notificationTimer);
       onReady();
       return;
     }
@@ -94,7 +97,7 @@ export function startReviewPreview({
     video.src = url;
     video.load();
   }
-  if (url && !retrying) void probe();
+  if (file && !retrying) void probe();
   else {
     // A readable master can still point at a missing rendition. Throttle
     // reattachment even when the next playlist request would succeed.
