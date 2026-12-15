@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { isBunnyVideoId } from '@/lib/bunny-cdn-token';
+import { isBunnyVideoId, BUNNY_PLAYBACK_TOKEN_TTL_SECONDS } from '@/lib/bunny-cdn-token';
 import { hasR2Config } from '@/lib/feature-flags';
 import {
   createPresignedVideoPutUrl,
@@ -44,7 +44,15 @@ export async function reviewCopyUrl(version: {
       head.contentLength > BigInt(REVIEW_MAX_BYTES)
     )
       return;
-    return await signReviewCopy(key, Math.min(7200, Math.floor(remaining / 1000)));
+    const ttl = Math.min(
+      remaining,
+      head.lastModified ? head.lastModified.getTime() + REVIEW_TTL_MS - Date.now() : remaining
+    );
+    if (ttl < 1000) return;
+    return await signReviewCopy(
+      key,
+      Math.min(BUNNY_PLAYBACK_TOKEN_TTL_SECONDS, Math.floor(ttl / 1000))
+    );
   } catch {
     // A missing preview store must never block the main playback grant.
     return;
@@ -55,7 +63,7 @@ export async function dropReviewCopy(videoId: string) {
   const key = copyKey(videoId);
   if (!key) return;
   try {
-    await deleteR2Object(key);
+    await deleteR2Object(key, AbortSignal.timeout(2000));
   } catch {
     // Unclaimed copies are also swept by r2:cleanup-orphans.
     console.warn('Could not remove the temporary review copy.');

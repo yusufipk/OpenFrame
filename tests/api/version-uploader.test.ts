@@ -5,6 +5,7 @@
 
 import { createHash } from 'node:crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { notifyProjectTeam } from '@/lib/notifications';
 import { createBunnyUploadToken } from '@/lib/bunny-upload-token';
 import { db } from '@/lib/db';
 import { POST as addVideo } from '@/app/api/projects/[projectId]/videos/route';
@@ -91,6 +92,11 @@ describe('version uploader', () => {
     });
     expect(first.status).toBe(201);
     const { id: videoId, versions } = await readData(first);
+    expect(notifyProjectTeam).toHaveBeenCalledWith(
+      { projectId, videoId },
+      editor.id,
+      expect.objectContaining({ type: 'new_comment', commentText: 'Trim clip-first' })
+    );
     const second = await callRoute(
       addVersion,
       apiRequest(path + '/' + videoId + '/versions', { body: body('clip-second', videoId) }),

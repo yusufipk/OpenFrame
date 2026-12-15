@@ -317,6 +317,7 @@ export async function createPresignedVideoPutUrl(
     Key: key,
     ContentType: contentType,
     ContentLength: Number(contentLength),
+    ...(key.startsWith('videos/review-previews/') && { IfNoneMatch: '*' }),
   });
 
   return getSignedUrl(getOrCreateR2PresignClient(), command, {
@@ -324,7 +325,7 @@ export async function createPresignedVideoPutUrl(
     // Passing ContentType to the command is not enough: unless the header is signable the
     // grant does not bind it, and whoever holds the url can put any media type at the key.
     // The client sends the same value back, so the signature covers what actually lands.
-    signableHeaders: new Set(['content-type']),
+    signableHeaders: new Set(['content-type', 'if-none-match']),
   });
 }
 
@@ -537,6 +538,7 @@ export async function headVideoObject(
 ): Promise<{
   contentLength: bigint;
   contentType: string | undefined;
+  lastModified?: Date;
 } | null> {
   if (!key.startsWith(VIDEO_OBJECT_KEY_PREFIX)) {
     return null;
@@ -559,6 +561,7 @@ export async function headVideoObject(
     return {
       contentLength,
       contentType: result.ContentType,
+      ...(result.LastModified && { lastModified: result.LastModified }),
     };
   } catch (error) {
     const statusCode = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata
@@ -619,14 +622,15 @@ export async function deleteVideoObject(key: string): Promise<void> {
   await deleteR2Object(key);
 }
 
-export async function deleteR2Object(key: string): Promise<void> {
+export async function deleteR2Object(key: string, signal?: AbortSignal): Promise<void> {
   assertAllowedObjectKey(key);
 
   await r2Client.send(
     new DeleteObjectCommand({
       Bucket: R2_BUCKET_NAME,
       Key: key,
-    })
+    }),
+    { abortSignal: signal }
   );
 }
 

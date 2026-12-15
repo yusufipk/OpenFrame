@@ -1,3 +1,4 @@
+import { announceUploadComments } from '@/lib/upload-comment-events';
 import { parseUploadComments } from '@/lib/upload-comments';
 import { apiTokenScopeRefusal, getSession, withApiToken } from '@/lib/api-tokens';
 import { visibleVideoWhere, checkFolderAccess } from '@/lib/content-access';
@@ -348,6 +349,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         },
       });
     });
+
+    if (initialComments.comments)
+      await announceUploadComments(
+        initialComments.comments.createMany.data,
+        video.versions[0].id,
+        video,
+        project,
+        { id: session.user.id, name: session.user.name }
+      ).catch((err) => logError('Failed to announce upload comments', err));
 
     // Notify everyone who can see the video (fire-and-forget, skips the uploader)
     const baseUrl = process.env.NEXTAUTH_URL || '';

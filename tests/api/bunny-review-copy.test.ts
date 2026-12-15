@@ -110,6 +110,13 @@ describe('temporary review copies', () => {
     expect((await put(token)).status).toBe(409);
     expect(await db.videoVersion.count({ where: { id: version.id } })).toBe(1);
     expect(createPresignedVideoPutUrl).toHaveBeenCalledOnce();
+    await db.videoVersion.update({ where: { id: version.id }, data: { uploadedById: owner.id } });
+    expect((await put(token)).status).toBe(200);
+    await db.videoVersion.update({
+      where: { id: version.id },
+      data: { createdAt: new Date(Date.now() - 31 * 60000) },
+    });
+    expect((await put(token)).status).toBe(409);
   });
   it('signs the matching copy for an authorized viewer and never for a stranger', async () => {
     const { owner, project, video, put, grant, attach } = await setup();
@@ -133,7 +140,7 @@ describe('temporary review copies', () => {
     expect(ok.headers.get('cache-control')).toContain('no-store');
     expect(signReviewCopy).toHaveBeenCalledWith(
       vi.mocked(createPresignedVideoPutUrl).mock.calls[0][0],
-      7200
+      21600
     );
     const link = await createShareLink({ projectId: project.id, videoId: video.id });
     signedOut();

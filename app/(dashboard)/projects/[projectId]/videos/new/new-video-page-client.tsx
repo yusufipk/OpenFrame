@@ -816,8 +816,11 @@ export default function NewVideoPageClient({
               </p>
             )}
 
-            {uploadingFile && !isImageFile(uploadingFile) && (
-              <LocalUploadPreview file={uploadingFile} progress={uploadProgress} />
+            {isUploadingFile && (
+              <LocalUploadPreview
+                file={uploadingFile && !isImageFile(uploadingFile) ? uploadingFile : null}
+                progress={uploadProgress}
+              />
             )}
             {uploadStatus && (
               <div className="space-y-2">

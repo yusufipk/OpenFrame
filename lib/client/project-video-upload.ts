@@ -279,7 +279,7 @@ export async function uploadProjectVideo(
       });
       upload.start();
     });
-    await preview?.finish();
+    preview?.finish();
 
     if (isCancelled?.()) {
       throw new Error('Upload cancelled');

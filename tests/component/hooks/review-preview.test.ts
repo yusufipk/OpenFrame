@@ -64,6 +64,28 @@ describe('review preview', () => {
     return video;
   }
 
+  it('discovers an authorized copy completed after the viewer arrived', async () => {
+    const video = document.createElement('video');
+    video.load = vi.fn();
+    const refreshCopy = vi.fn(async () => copy);
+    stop = startReviewPreview({
+      video,
+      versionId: 'v2',
+      originalUrl: source,
+      refreshCopy,
+      playlist: () => manifest,
+      refresh: vi.fn(),
+      onSource,
+      onReady,
+    });
+    expect(video.src).toBe(source);
+    await vi.advanceTimersByTimeAsync(59999);
+    expect(refreshCopy).not.toHaveBeenCalled();
+    await vi.advanceTimersByTimeAsync(1);
+    expect(video.src).toBe(copy);
+    expect(onSource).toHaveBeenLastCalledWith('copy');
+  });
+
   const copy = 'https://test.example/preview.mp4';
   const source = 'https://test.example/original';
   it('uses the local file first and opens the smaller copy if the browser rejects the upload', () => {

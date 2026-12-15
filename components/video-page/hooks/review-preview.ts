@@ -38,6 +38,7 @@ export function startReviewPreview({
   refresh,
   originalUrl,
   previewUrl,
+  refreshCopy,
   onSource,
   onReady,
 }: {
@@ -49,15 +50,18 @@ export function startReviewPreview({
   refresh: () => void;
   originalUrl?: string;
   previewUrl?: string;
+  refreshCopy?: () => Promise<string | undefined>;
   onSource: (source: 'local' | 'original' | 'copy' | null) => void;
   onReady: () => void;
 }) {
-  const file = localReviewFile(versionId);
+  const file = keepOriginal ? undefined : localReviewFile(versionId);
   const blob = file && localVideoUrl(file);
   let url = keepOriginal ? originalUrl : (blob ?? previewUrl ?? (file ? undefined : originalUrl));
   if (file && !blob) forgetLocalReview(versionId);
   let timer: ReturnType<typeof setTimeout>;
   let notificationTimer: ReturnType<typeof setTimeout>;
+  let refreshing = false;
+  let nextRefresh = Date.now() + 60_000;
   let checking = false;
   let checkAgain = false;
   const controller = new AbortController();
@@ -87,6 +91,29 @@ export function startReviewPreview({
     if (!video.videoWidth || !video.videoHeight) failed();
   }
 
+  // An opted-in copy may finish after this viewer opened the page. The
+  // playback route checks access again before returning any new URL.
+  async function discoverCopy() {
+    if (
+      !refreshCopy ||
+      refreshing ||
+      (url && (url === blob || url === previewUrl)) ||
+      Date.now() < nextRefresh
+    )
+      return;
+    refreshing = true;
+    nextRefresh = Date.now() + 60_000;
+    const copy = await refreshCopy().catch(() => undefined);
+    refreshing = false;
+    if (signal.aborted || !copy || copy === previewUrl) return;
+    if (url) onSource(null);
+    previewUrl = copy;
+    url = copy;
+    onSource('copy');
+    video.src = copy;
+    video.load();
+  }
+
   // Never detach a working preview on a notification alone. A CDN edge
   // can still return a cached 404 after the first resolution finishes.
   async function probe() {
@@ -110,6 +137,7 @@ export function startReviewPreview({
       onReady();
       return;
     }
+    void discoverCopy();
     timer = setTimeout(probe, checkAgain ? 0 : 8000);
     checkAgain = false;
   }
@@ -130,7 +158,7 @@ export function startReviewPreview({
   video.addEventListener('error', failed);
   if (url) {
     onSource(url === blob ? 'local' : url === previewUrl ? 'copy' : 'original');
-    if (!keepOriginal || blob) {
+    if (!keepOriginal) {
       video.src = url;
       video.load();
     }

@@ -1,3 +1,5 @@
+import { REVIEW_JOB_MS, REVIEW_MIN_BYTES } from '@/lib/review-copy';
+import { hasR2Config } from '@/lib/feature-flags';
 import { reviewCopyUrl } from '@/lib/bunny-review-copy';
 import { waitForBunny, webhookConfig } from '@/lib/bunny-ready';
 import { NextRequest } from 'next/server';
@@ -75,7 +77,15 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     if (!signed) return apiErrors.notFound('Playback');
 
     const previewUrl = await reviewCopyUrl(version);
-    return withCacheControl(successResponse({ ...signed, previewUrl }), 'private, no-store');
+    const previewPending =
+      !previewUrl &&
+      version.sizeBytes > BigInt(REVIEW_MIN_BYTES) &&
+      Date.now() - version.createdAt.getTime() < REVIEW_JOB_MS &&
+      hasR2Config();
+    return withCacheControl(
+      successResponse({ ...signed, previewUrl, ...(previewPending && { previewPending: true }) }),
+      'private, no-store'
+    );
   } catch (error) {
     logError('Error issuing playback URL:', error);
     return apiErrors.internalError('Failed to issue playback URL');

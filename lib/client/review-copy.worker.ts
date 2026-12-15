@@ -3,11 +3,13 @@ import {
   AppendOnlyStreamTarget,
   BlobSource,
   Conversion,
+  canEncodeAudio,
+  canEncodeVideo,
   Input,
   Mp4OutputFormat,
   Output,
 } from 'mediabunny';
-import { REVIEW_MAX_BYTES } from '@/lib/review-copy';
+import { REVIEW_MAX_BYTES, reviewBitrate, REVIEW_JOB_MS } from '@/lib/review-copy';
 
 // BlobSource reads ranges on demand. Fragmented MP4 lets the browser store
 // completed fragments as Blobs without allocating a full-size output buffer.
@@ -19,6 +21,18 @@ async function convert(file: File) {
       input.getPrimaryAudioTrack(),
     ]);
     if (!video) throw new Error('No input video');
+    const seconds = (await input.getDurationFromMetadata()) || (await input.computeDuration());
+    const copyAudio = audio && (await audio.getCodec()) === 'aac';
+    if (!(await canEncodeVideo('avc')) || (audio && !copyAudio && !(await canEncodeAudio('aac'))))
+      throw new Error('Unsupported output codec');
+    const audioBits =
+      copyAudio && audio
+        ? (await audio.computePacketStats(128)).averageBitrate
+        : audio
+          ? 128000
+          : 0;
+    const bitrate = reviewBitrate(seconds, Number.isFinite(audioBits) ? audioBits : 192000);
+    if (!bitrate) throw new Error('Preview duration exceeds size budget');
     if ((await video.getCodec()) === 'hevc' && !(await video.canDecode())) {
       // Only load a software decoder after opt-in, in the isolated worker.
       const { registerHevcDecoder } = await import('@hevcjs/mediabunny-plugin');
@@ -50,12 +64,12 @@ async function convert(file: File) {
         width: Math.max(2, Math.round((width * scale) / 2) * 2),
         height: Math.max(2, Math.round((height * scale) / 2) * 2),
         fit: 'contain',
-        bitrate: 2_400_000,
+        bitrate,
         keyFrameInterval: 2,
         forceTranscode: true,
         hardwareAcceleration: 'no-preference',
       },
-      audio: { codec: 'aac' },
+      audio: { codec: 'aac', ...(copyAudio ? {} : { bitrate: 128000 }) },
     });
     if (
       !conversion.isValid ||
@@ -71,7 +85,7 @@ async function convert(file: File) {
       if (
         elapsed >= 20 &&
         progress > 0 &&
-        elapsed / progress > 30 * 60 &&
+        elapsed / progress > REVIEW_JOB_MS / 1000 &&
         conversion.state === 'executing'
       ) {
         tooSlow = true;

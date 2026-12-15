@@ -1,6 +1,7 @@
 'use client';
 
-import { REVIEW_MIN_BYTES, REVIEW_MAX_BYTES } from '@/lib/review-copy';
+import { toast } from 'sonner';
+import { REVIEW_MIN_BYTES, REVIEW_MAX_BYTES, REVIEW_JOB_MS } from '@/lib/review-copy';
 
 type Grant = {
   projectId: string;
@@ -37,10 +38,8 @@ export function offerReviewCopy(file: File, grant: Grant) {
   let worker: Worker | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const controller = new AbortController();
-  let resolve!: () => void;
-  const finished = new Promise<void>((done) => {
-    resolve = done;
-  });
+  let background = false;
+  const toastId = 'preview-' + grant.videoId;
   let state: State;
   const show = (next?: State) => {
     if (next) {
@@ -48,13 +47,27 @@ export function offerReviewCopy(file: File, grant: Grant) {
       offers.set(file, next);
     } else if (offers.get(file) === state) offers.delete(file);
     listeners.forEach((listener) => listener());
+    if (background) {
+      if (!next) toast.dismiss(toastId);
+      else if (next.status === 'working')
+        toast(next.label, {
+          id: toastId,
+          duration: Infinity,
+          action: { label: 'Stop', onClick: cancel },
+        });
+      else
+        toast(next.status === 'done' ? '720p preview uploaded' : '720p preview unavailable', {
+          id: toastId,
+          duration: 4000,
+          action: undefined,
+        });
+    }
   };
   const stop = (result?: State) => {
     worker?.terminate();
     clearTimeout(timer);
     controller.abort();
     show(result);
-    resolve();
   };
   const cancel = () => stop();
   const failed = () => {
@@ -87,7 +100,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
       method: 'PUT',
       body: blob,
       signal,
-      headers: { 'content-type': 'video/mp4' },
+      headers: { 'content-type': 'video/mp4', 'if-none-match': '*' },
       credentials: 'omit',
       redirect: 'error',
     });
@@ -99,7 +112,7 @@ export function offerReviewCopy(file: File, grant: Grant) {
     working('Creating 720p preview');
     try {
       worker = new Worker(new URL('./review-copy.worker.ts', import.meta.url), { type: 'module' });
-      timer = setTimeout(failed, 30 * 60 * 1000);
+      timer = setTimeout(failed, REVIEW_JOB_MS);
       worker.onerror = failed;
       worker.onmessage = ({ data }) => {
         if (controller.signal.aborted) return;
@@ -123,14 +136,12 @@ export function offerReviewCopy(file: File, grant: Grant) {
   });
   return {
     cancel,
-    async finish() {
-      // A slow device must not hold the original upload indefinitely.
+    finish() {
+      // The original is ready to save. Let an opted-in job continue in this tab.
       if (state.status === 'working' && !controller.signal.aborted) {
-        clearTimeout(timer);
-        timer = setTimeout(failed, 90_000);
-        await finished;
-      }
-      cancel();
+        background = true;
+        show(state);
+      } else cancel();
     },
   };
 }

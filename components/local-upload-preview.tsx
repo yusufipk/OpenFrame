@@ -1,5 +1,6 @@
 'use client';
 
+import { reviewBitrate } from '@/lib/review-copy';
 import { localVideoUrl } from '@/lib/client/local-review';
 import { useEffect, useSyncExternalStore, useState } from 'react';
 import { Film, Check } from 'lucide-react';
@@ -14,14 +15,32 @@ import { subscribeCopyOffer, readCopyOffer } from '@/lib/client/review-copy';
 import { Button } from '@/components/ui/button';
 
 export function LocalUploadPreview({ file, progress }: { file?: File | null; progress: number }) {
+  const [open, setOpen] = useState(true);
   if (!file) return null;
   return (
-    <UploadReview key={file.name + file.lastModified + file.size} file={file} progress={progress} />
+    <UploadReview
+      open={open}
+      setOpen={setOpen}
+      key={file.name + file.lastModified + file.size}
+      file={file}
+      progress={progress}
+    />
   );
 }
 
-function UploadReview({ file, progress }: { file: File; progress: number }) {
-  const [open, setOpen] = useState(true);
+function UploadReview({
+  file,
+  progress,
+  open,
+  setOpen,
+}: {
+  file: File;
+  progress: number;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+}) {
+  const [duration, setDuration] = useState(0);
+  const [playable, setPlayable] = useState(false);
   const [saving, setSaving] = useState(false);
   const [unsupported, setUnsupported] = useState<File>();
   const [text, setText] = useState('');
@@ -58,6 +77,8 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
     const timestamp = video?.currentTime || 0;
     if (
       !content ||
+      !playable ||
+      !video?.videoWidth ||
       readReview(file)?.saving ||
       comments.length >= MAX_UPLOAD_COMMENTS ||
       timestamp >= 86400
@@ -110,6 +131,8 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
                 preload="metadata"
                 className="w-full aspect-video max-h-[72dvh] bg-black"
                 onLoadedMetadata={({ currentTarget: v }) => {
+                  setDuration(v.duration);
+                  setPlayable(Boolean(v.videoWidth));
                   if (!v.videoWidth) {
                     setUnsupported(source);
                     return;
@@ -124,6 +147,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
                   }
                 }}
                 onError={() => {
+                  setPlayable(false);
                   if (source) setUnsupported(source);
                 }}
               />
@@ -185,7 +209,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
                   value={text}
                   className="min-h-16 max-h-32 resize-none"
                   maxLength={MAX_UPLOAD_COMMENT_LENGTH}
-                  disabled={review?.saving || comments.length >= MAX_UPLOAD_COMMENTS}
+                  disabled={!playable || review?.saving || comments.length >= MAX_UPLOAD_COMMENTS}
                   onFocus={() => video?.pause()}
                   onChange={(event) => setText(event.target.value)}
                   onKeyDown={(event) => {
@@ -204,7 +228,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
                   <Button
                     type="button"
                     size="sm"
-                    disabled={!text.trim() || review?.saving || time >= 86400}
+                    disabled={!playable || !text.trim() || review?.saving || time >= 86400}
                     onClick={add}
                   >
                     <Send />
@@ -214,7 +238,7 @@ function UploadReview({ file, progress }: { file: File; progress: number }) {
               </div>
             </aside>
           </div>
-          {offer && (
+          {offer && (offer.status !== 'offer' || !duration || reviewBitrate(duration) > 0) && (
             <div className="flex flex-col gap-2 border-t bg-muted/40 p-3 md:flex-row md:items-center md:justify-between">
               <div className="flex items-center gap-2">
                 {offer.status === 'done' ? (

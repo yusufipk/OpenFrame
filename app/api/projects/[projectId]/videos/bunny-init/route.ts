@@ -13,7 +13,7 @@ import {
   readBunnyUploadGrant,
 } from '@/lib/bunny-upload-token';
 import { createReviewPut, dropReviewCopy } from '@/lib/bunny-review-copy';
-import { REVIEW_MIN_BYTES } from '@/lib/review-copy';
+import { REVIEW_MIN_BYTES, REVIEW_JOB_MS } from '@/lib/review-copy';
 import { isBunnyUploadsEnabled, hasR2Config } from '@/lib/feature-flags';
 import { canonicalBunnyThumbnailUrl } from '@/lib/bunny-cdn-token';
 import { logError } from '@/lib/logger';
@@ -102,7 +102,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       const [attached, active] = await Promise.all([
         db.videoVersion.findFirst({
           where: { providerId: 'bunny', videoId },
-          select: { id: true },
+          select: {
+            uploadedById: true,
+            createdAt: true,
+            sizeBytes: true,
+            video: { select: { id: true, projectId: true, folderId: true } },
+          },
         }),
         grant.reservationId
           ? db.uploadReservation.findFirst({
@@ -116,7 +121,20 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
             })
           : true,
       ]);
-      if (attached || !active) return apiErrors.conflict('Upload no longer pending');
+      // The upload can finish before the browser encoder. Keep that upload's
+      // short write window bound to its original editor and destination.
+      if (
+        attached
+          ? attached.uploadedById !== session.user.id ||
+            attached.sizeBytes !== grant.declaredSizeBytes ||
+            attached.video.projectId !== projectId ||
+            (grant.targetVideoId
+              ? attached.video.id !== grant.targetVideoId
+              : attached.video.folderId !== grant.folderId) ||
+            Date.now() - attached.createdAt.getTime() >= REVIEW_JOB_MS
+          : !active
+      )
+        return apiErrors.conflict('Upload no longer pending');
       const presignedPutUrl = await createReviewPut(videoId, previewSizeBytes);
       if (!presignedPutUrl) return apiErrors.badRequest('Invalid preview upload');
       return withCacheControl(successResponse({ presignedPutUrl }), 'private, no-store');

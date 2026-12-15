@@ -19,13 +19,19 @@ export type BunnyPlaybackSource = {
   failed: boolean;
   /** Most recent signed base (initial or refreshed). */
   getLatestBaseUrl: () => string | null;
+  mayHaveCopy?: () => boolean;
   getPreviewUrl?: () => string | undefined;
   /** Fetches a new grant unless an attempt was made within the last minute. */
   refresh: () => Promise<string | null>;
 };
 
 // `expiresAtMs` is on this browser's clock, not the server's: see fetchGrant.
-type Grant = { previewUrl?: string; baseUrl: string; expiresAtMs: number | null };
+type Grant = {
+  previewPending?: boolean;
+  previewUrl?: string;
+  baseUrl: string;
+  expiresAtMs: number | null;
+};
 
 // Ask for a new grant this long before the current one expires. Grants live for
 // six hours or more, so this leaves plenty of room for a slow network.
@@ -41,7 +47,14 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
   if (!response.ok) return null;
   const body: unknown = await response.json().catch(() => null);
   const data = (
-    body as { data?: { previewUrl?: unknown; baseUrl?: unknown; expiresAt?: unknown } } | null
+    body as {
+      data?: {
+        previewPending?: unknown;
+        previewUrl?: unknown;
+        baseUrl?: unknown;
+        expiresAt?: unknown;
+      };
+    } | null
   )?.data;
   if (!data || typeof data.baseUrl !== 'string' || !data.baseUrl.startsWith('https://')) {
     return null;
@@ -52,15 +65,21 @@ async function fetchGrant(endpoint: string): Promise<Grant | null> {
       (window.location.protocol === 'http:' && data.previewUrl.startsWith('http://')))
       ? data.previewUrl
       : undefined;
+  const previewPending = data.previewPending === true;
   if (typeof data.expiresAt !== 'number')
-    return { baseUrl: data.baseUrl, expiresAtMs: null, previewUrl };
+    return { baseUrl: data.baseUrl, expiresAtMs: null, previewUrl, previewPending };
   // The server's expiry is on the server's clock. Measure the remaining lifetime
   // against the server's Date header and add it to the local clock, so a browser
   // whose clock is hours off still refreshes on time instead of once a minute.
   const serverNowMs = Date.parse(response.headers.get('date') ?? '');
   const remainingMs =
     data.expiresAt * 1000 - (Number.isFinite(serverNowMs) ? serverNowMs : Date.now());
-  return { baseUrl: data.baseUrl, expiresAtMs: Date.now() + remainingMs, previewUrl };
+  return {
+    baseUrl: data.baseUrl,
+    expiresAtMs: Date.now() + remainingMs,
+    previewUrl,
+    previewPending,
+  };
 }
 
 export function useBunnyPlaybackSource(endpoint: string | null): BunnyPlaybackSource {
@@ -176,6 +195,8 @@ export function useBunnyPlaybackSource(endpoint: string | null): BunnyPlaybackSo
       baseUrl: current?.baseUrl ?? null,
       failed: current !== null && current.baseUrl === null,
       getLatestBaseUrl,
+      mayHaveCopy: () =>
+        Boolean(latestRef.current?.previewPending || latestRef.current?.previewUrl),
       getPreviewUrl: () => latestRef.current?.previewUrl,
       refresh,
     }),

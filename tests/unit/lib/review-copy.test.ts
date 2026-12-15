@@ -1,6 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { offerReviewCopy, readCopyOffer } from '@/lib/client/review-copy';
 
+import { reviewBitrate } from '@/lib/review-copy';
+it('fits an hour in the output budget without starving short clips', () => {
+  expect(reviewBitrate(1261)).toBe(2400000);
+  expect(reviewBitrate(3600)).toBeGreaterThan(1000000);
+  expect(((reviewBitrate(3600) + 192000) * 3600) / 8).toBeLessThan(768 * 1024 * 1024);
+  expect(reviewBitrate(12 * 3600)).toBe(0);
+});
 const grant = { projectId: 'p', videoId: 'v', uploadToken: 'test', reviewCopyAvailable: true };
 const postMessage = vi.fn();
 const terminate = vi.fn();
@@ -34,6 +41,30 @@ describe('720p opt-in', () => {
     const file = { size: 8000000000 } as File;
     expect(offerReviewCopy(file, { ...grant, reviewCopyAvailable: false })).toBeUndefined();
     expect(readCopyOffer(file)).toBeUndefined();
+  });
+  it('saves immediately and finishes an opted-in preview in the same tab', async () => {
+    const file = { size: 8000000000 } as File;
+    const job = offerReviewCopy(file, grant)!;
+    readCopyOffer(file)?.action?.();
+    expect(job.finish()).toBeUndefined();
+    expect(terminate).not.toHaveBeenCalled();
+    vi.mocked(fetch)
+      .mockResolvedValueOnce(
+        Response.json({ data: { presignedPutUrl: 'https://storage.test/put' } })
+      )
+      .mockResolvedValueOnce(new Response());
+    const blob = new Blob(['fixture']);
+    workers[0].onmessage?.({ data: { blob } });
+    await vi.waitFor(() => expect(readCopyOffer(file)?.status).toBe('done'));
+    expect(fetch).toHaveBeenCalledWith(
+      'https://storage.test/put',
+      expect.objectContaining({
+        body: blob,
+        credentials: 'omit',
+        redirect: 'error',
+        headers: { 'content-type': 'video/mp4', 'if-none-match': '*' },
+      })
+    );
   });
   it('starts only on consent, stops on cancel and ignores a late result', async () => {
     const file = { size: 7000000001 } as File;

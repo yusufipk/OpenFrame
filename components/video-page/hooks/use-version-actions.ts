@@ -178,12 +178,14 @@ export function useVersionActions({
         pinToCreatedUpload(upload);
         upload.start();
       });
-      await preview?.finish();
-    } finally {
+      preview?.finish();
+    } catch (error) {
       preview?.cancel();
+      throw error;
     }
 
     return {
+      preview,
       finalVideoUrl: `https://iframe.mediadelivery.net/embed/${libraryId}/${bunnyVideoId}`,
       finalProviderId: 'bunny',
       finalProviderVideoId: bunnyVideoId,
@@ -210,6 +212,7 @@ export function useVersionActions({
     setNewVersionUploadStatus('');
     setNewVersionUploadProgress(0);
     let pendingCleanup: PendingVersionCleanup | null = null;
+    let preview: ReturnType<typeof offerReviewCopy>;
 
     try {
       if (mediaType === 'IMAGE') {
@@ -259,6 +262,7 @@ export function useVersionActions({
         const uploaded = await uploadNewVersionFile(versionFile, title, (cleanup) => {
           pendingCleanup = cleanup;
         });
+        if ('preview' in uploaded) preview = uploaded.preview;
         finalVideoUrl = uploaded.finalVideoUrl;
         finalProviderId = uploaded.finalProviderId;
         finalProviderVideoId = uploaded.finalProviderVideoId;
@@ -318,6 +322,7 @@ export function useVersionActions({
       pendingCleanup = null;
     } catch (err) {
       if (mode === 'file' && versionFile) finishReview(versionFile, false);
+      preview?.cancel();
       const errorObj = err as Error;
       if (pendingCleanup && projectId) {
         if ('objectKey' in pendingCleanup) {

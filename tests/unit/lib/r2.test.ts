@@ -258,6 +258,19 @@ describe('createPresignedVideoPutUrl', () => {
     ).resolves.toContain('X-Amz-Signature=');
   });
 
+  it('requires a create-only conditional PUT for a review copy', async () => {
+    const url = new URL(
+      await createPresignedVideoPutUrl(
+        'videos/review-previews/test.mp4',
+        'video/mp4',
+        BigInt(4000),
+        900
+      )
+    );
+    expect(url.searchParams.get('X-Amz-SignedHeaders')?.split(';')).toEqual(
+      expect.arrayContaining(['if-none-match', 'content-type', 'content-length'])
+    );
+  });
   it('signs a one hour PUT against the bucket and key by default', async () => {
     const url = new URL(await createPresignedVideoPutUrl(VIDEO_KEY, 'video/mp4', BigInt(1024)));
 

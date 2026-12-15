@@ -105,7 +105,10 @@ interface UseVideoPlayerParams {
    * Where a Bunny version's signed URLs come from. `embedUrl` is the first grant;
    * reloads read the latest one so an expired token can be replaced mid-session.
    */
-  bunnySource?: Pick<BunnyPlaybackSource, 'getLatestBaseUrl' | 'refresh' | 'getPreviewUrl'>;
+  bunnySource?: Pick<
+    BunnyPlaybackSource,
+    'getLatestBaseUrl' | 'refresh' | 'getPreviewUrl' | 'mayHaveCopy'
+  >;
 }
 
 export function useVideoPlayer({
@@ -636,6 +639,12 @@ export function useVideoPlayer({
             keepOriginal,
             playlist: () => getRetryUrl(currentPlaylistUrl()),
             refresh: () => void bunnySourceRef.current?.refresh(),
+            refreshCopy: async () => {
+              const grant = bunnySourceRef.current;
+              if (!grant?.mayHaveCopy?.()) return;
+              await grant.refresh();
+              return grant.getPreviewUrl?.();
+            },
             previewUrl: previewFailed ? undefined : bunnySourceRef.current?.getPreviewUrl?.(),
             originalUrl:
               autoOriginalAllowed && !previewFailed && bunnyOriginalUrl
