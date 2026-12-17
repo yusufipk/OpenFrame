@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import ShortSharePage, { generateMetadata } from '@/app/s/[token]/page';
 import { ShareLinkBootstrap } from '@/components/share-link-bootstrap';
+import { VideoPageContent } from '@/components/video-page-content';
 import { db } from '@/lib/db';
+import { createShareSessionValue, getShareSessionCookieName } from '@/lib/share-session';
 import { createExpiredUser, createShareLink, seedVersion } from '../factories';
+
+const cookies = vi.hoisted(() => new Map<string, { value: string }>());
+vi.mock('next/headers', () => ({ cookies: async () => cookies }));
+afterEach(() => {
+  cookies.clear();
+});
 
 function openShortLink(token: string) {
   return ShortSharePage({ params: Promise.resolve({ token }) });
@@ -17,6 +25,7 @@ describe('short video share page', () => {
       data: { thumbnailUrl: '/api/upload/image/12345678-1234-1234-1234-123456789abc.jpg' },
     });
     const metadata = await generateMetadata({ params: Promise.resolve({ token: link.token }) });
+    expect(metadata.referrer).toBe('strict-origin');
     expect(metadata.openGraph?.title).toBe(video.title);
     expect(metadata.openGraph?.images).toEqual([
       expect.stringMatching(/^https?:\/\/[^/]+\/share-preview\//),
@@ -43,13 +52,33 @@ describe('short video share page', () => {
     }
   );
 
-  it('passes a password-protected link to the bootstrap for unlocking', async () => {
+  it('reuses only the exact public link when two links share a video', async () => {
+    const { project, video } = await seedVersion({ visibility: 'PRIVATE' });
+    const scope = { projectId: project.id, videoId: video.id };
+    const view = await createShareLink({ ...scope, permission: 'VIEW' });
+    const comment = await createShareLink({ ...scope, permission: 'COMMENT' });
+    cookies.set(getShareSessionCookieName(video.id), {
+      value: createShareSessionValue(view.token, video.id, false),
+    });
+
+    const reload = await openShortLink(view.token);
+    expect(reload.type).toBe(VideoPageContent);
+    expect(reload.props).toMatchObject({ videoId: video.id, mode: 'watch' });
+    const switched = await openShortLink(comment.token);
+    expect(switched.type).toBe(ShareLinkBootstrap);
+    expect(switched.props).toMatchObject({ videoId: video.id, shareToken: comment.token });
+  });
+
+  it('keeps the password gate even with a matching session', async () => {
     const scenario = await seedVersion({ visibility: 'PRIVATE' });
     const link = await createShareLink({
       projectId: scenario.project.id,
       videoId: scenario.video.id,
       permission: 'COMMENT',
       password: 'secret',
+    });
+    cookies.set(getShareSessionCookieName(scenario.video.id), {
+      value: createShareSessionValue(link.token, scenario.video.id, true),
     });
 
     const element = await openShortLink(link.token);

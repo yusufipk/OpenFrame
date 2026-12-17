@@ -9,6 +9,56 @@
 import sharp from 'sharp';
 import { test, expect, anonTest } from './fixtures';
 
+test('a signed-in reviewer can forward the address bar URL to a new guest', async ({
+  page,
+  browser,
+  seed,
+}) => {
+  const owner = await seed.user();
+  const seeded = await seed.version(owner);
+  const link = await seed.shareLink({
+    projectId: seeded.project.id,
+    videoId: seeded.videoId,
+    permission: 'COMMENT',
+  });
+  let sessionPosts = 0;
+  page.on('request', (request) => {
+    if (
+      request.method() === 'POST' &&
+      new URL(request.url()).pathname === `/watch/${seeded.videoId}/session`
+    ) {
+      sessionPosts++;
+    }
+  });
+  await page.goto(`/s/${link.token}`);
+  await expect(page.getByPlaceholder('Add a comment...')).toBeVisible();
+  expect(sessionPosts).toBe(1);
+  const forwarded = page.url();
+  await page.reload();
+  await expect(page.getByPlaceholder('Add a comment...')).toBeVisible();
+  expect(sessionPosts).toBe(1);
+
+  // Old bookmarks in a browser that already opened the link are shareable too.
+  await page.goto(`/watch/${seeded.videoId}`);
+  await expect(page).toHaveURL(forwarded);
+  await expect(page.getByPlaceholder('Add a comment...')).toBeVisible();
+  expect(sessionPosts).toBe(1);
+
+  const recipient = await browser.newContext({ storageState: undefined });
+  try {
+    const guest = await recipient.newPage();
+    await guest.goto(`/watch/${seeded.videoId}`);
+    await expect(guest.getByText('Video not found or access denied')).toBeVisible();
+    await guest.goto(forwarded);
+    await guest.getByPlaceholder('Your name').fill('Second Reviewer');
+    await guest.getByRole('button', { name: 'Continue' }).click();
+    await expect(guest.getByPlaceholder('Add a comment...')).toBeVisible();
+    expect(new URL(guest.url()).pathname).toBe(`/s/${link.token}`);
+  } finally {
+    await recipient.close();
+  }
+});
+
 test('the owner creates a review link and a stranger opens it through the guest gate', async ({
   page,
   browser,
@@ -56,10 +106,6 @@ test('the owner creates a review link and a stranger opens it through the guest 
     );
     await guestPage.goto(shareUrl);
 
-    // The bootstrap page exchanges the token for a share session cookie and
-    // then lands on the clean watch URL.
-    await expect(guestPage).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
-
     // Guest name gate: no account, so the visitor has to say who they are.
     await expect(guestPage.getByRole('heading', { name: 'Welcome to OpenFrame' })).toBeVisible();
     await guestPage.getByPlaceholder('Your name').fill('Passing Reviewer');
@@ -68,6 +114,7 @@ test('the owner creates a review link and a stranger opens it through the guest 
     // The permission level on a link created through this UI is COMMENT, so the
     // guest gets a comment composer, not a read-only page.
     await expect(guestPage.getByPlaceholder('Add a comment...')).toBeVisible();
+    await expect(guestPage).toHaveURL(shareUrl);
     const openResponse = await recordedOpen;
     expect(openResponse.status()).toBe(200);
     expect(await openResponse.json()).toMatchObject({ data: { recorded: true } });
@@ -78,6 +125,9 @@ test('the owner creates a review link and a stranger opens it through the guest 
     await page.getByRole('button', { name: 'Regenerate Link' }).click();
     await expect(page.getByText('No opens recorded yet')).toBeVisible();
     await expect(page.locator('time[datetime]')).toHaveCount(0);
+    await expect(linkField).not.toHaveValue(shareUrl);
+    await guestPage.goto(`/watch/${seeded.videoId}`);
+    await expect(guestPage.getByText('Video not found or access denied')).toBeVisible();
   } finally {
     await guestContext.close();
   }
@@ -149,16 +199,20 @@ anonTest('an expired share link is refused', async ({ page, seed }) => {
   await expect(page.getByPlaceholder('Add a comment...')).toHaveCount(0);
 });
 
-anonTest('an existing long watch link still opens a shared video', async ({ page, seed }) => {
+anonTest('a legacy watch link tolerates spaces around the token', async ({ page, seed }) => {
   const owner = await seed.user();
   const seeded = await seed.version(owner);
   const token = '1234567890abcdefghijklmnopqrstuv';
   await seed.shareLink({ projectId: seeded.project.id, videoId: seeded.videoId, token });
 
-  await page.goto(`/watch/${seeded.videoId}?shareToken=${token}`);
+  const recordedOpen = page.waitForResponse(`/api/watch/${seeded.videoId}/open`);
+  await page.goto(`/watch/${seeded.videoId}?shareToken=%20${token}%20`);
 
-  await expect(page).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+  await expect(page).toHaveURL(`/s/${token}`);
   await expect(page.getByRole('heading', { name: 'Welcome to OpenFrame' })).toBeVisible();
+  const response = await recordedOpen;
+  expect(response.status()).toBe(200);
+  expect(await response.request().headerValue('referer')).toBe(`${new URL(page.url()).origin}/`);
 });
 
 test('a crawler sees the selected thumbnail without starting a review', async ({

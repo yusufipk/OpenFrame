@@ -98,7 +98,11 @@ export const resolveShare = cache(async (token: string) => {
 });
 
 export async function shareMetadata(token: string, videoId?: string): Promise<Metadata> {
-  const base = { robots: { index: false, follow: false }, alternates: { canonical: null } };
+  const base: Metadata = {
+    robots: { index: false, follow: false },
+    alternates: { canonical: null },
+    referrer: 'strict-origin',
+  };
   const share = await resolveShare(token);
   if (!share?.unlocked || (videoId !== undefined && share.videoId !== videoId)) return base;
 

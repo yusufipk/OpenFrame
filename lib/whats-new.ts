@@ -16,6 +16,12 @@ export interface WhatsNewEntry {
 
 export const WHATS_NEW_ENTRIES: readonly WhatsNewEntry[] = [
   {
+    date: '2026-12-17',
+    title: 'Forward a review from your address bar',
+    description:
+      'When you open a review link without a password, you can copy the address straight from your browser and send it to another reviewer.',
+  },
+  {
     date: '2026-12-15',
     title: 'Choose a thumbnail for your review link',
     description:
