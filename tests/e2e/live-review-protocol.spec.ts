@@ -183,15 +183,17 @@ test('the gateway seats one account no more often than its share of the room', a
     where: { id: opened.participantId },
   });
   const tickets = [opened.ticket];
+  let lastSeatId = opened.participantId;
   for (let seat = 0; seat < LIVE_MAX_SEATS_PER_VIEWER; seat++) {
     const extra = await db.liveReviewParticipant.create({
       data: { sessionId: first.sessionId, userId: first.userId, name: first.name },
     });
     tickets.push(await issueLiveTicket(first.sessionId, extra.id));
+    lastSeatId = extra.id;
   }
 
-  const outcomes = await page.evaluate(
-    async ({ websocketUrl, tickets }) => {
+  const { outcomes, rejoinStatus } = await page.evaluate(
+    async ({ websocketUrl, tickets, videoId, versionId, lastSeatId }) => {
       const sockets: WebSocket[] = [];
       const outcomes: string[] = [];
       for (const ticket of tickets) {
@@ -212,17 +214,33 @@ test('the gateway seats one account no more often than its share of the room', a
           })
         );
       }
+      // What the browser does next: ask for another ticket for the same seat.
+      const rejoin = await fetch(`/api/videos/${videoId}/live-review`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'join', versionId, participantId: lastSeatId }),
+      });
       for (const socket of sockets) {
         socket.onclose = null;
         if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'leave' }));
       }
-      return outcomes;
+      return { outcomes, rejoinStatus: rejoin.status };
     },
-    { websocketUrl: opened.websocketUrl, tickets }
+    {
+      websocketUrl: opened.websocketUrl,
+      tickets,
+      videoId: fixture.videoId,
+      versionId: fixture.versionId,
+      lastSeatId,
+    }
   );
 
   expect(outcomes).toEqual([
     ...Array<string>(LIVE_MAX_SEATS_PER_VIEWER).fill('seated'),
     'closed 1008 Too many connections',
   ]);
+  // The seat that was turned away is given up, so asking again is refused at
+  // the join endpoint instead of handing out a ticket for a socket that will be
+  // turned away again.
+  expect(rejoinStatus).toBe(409);
 });

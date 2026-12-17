@@ -229,6 +229,23 @@ describe('the size of one version’s thread', () => {
   });
 });
 
+describe('editing in a thread that already holds too many comments', () => {
+  it('holds the edit to the text ceiling only', async () => {
+    const scenario = await seedVersion();
+    await fillThread(scenario.version.id, MAX_COMMENTS_PER_VERSION + 1, 1);
+    const comment = await createComment({
+      versionId: scenario.version.id,
+      authorId: scenario.owner.id,
+      content: 'typo',
+    });
+    signedInAs(scenario.owner);
+
+    expect(await versionThreadHasRoom(scenario.version.id, 1, 0)).toBe(false);
+    expect((await patch(comment.id, { content: 'typo, corrected' })).status).toBe(200);
+    expect((await post(scenario.version.id, { content: 'new', timestamp: 1 })).status).toBe(400);
+  });
+});
+
 describe('renaming a video', () => {
   function patchVideo(projectId: string, videoId: string, body: unknown) {
     return callRoute(

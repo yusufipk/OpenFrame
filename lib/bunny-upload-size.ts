@@ -106,6 +106,18 @@ async function removeRejectedUpload(upload: {
       },
     });
   }
+  // A row attached before the file could be measured points at a video that is
+  // being removed, so it stops counting towards anybody's storage.
+  await db.$transaction([
+    db.videoVersion.updateMany({
+      where: { providerId: 'bunny', videoId: upload.videoId },
+      data: { sizeBytes: BigInt(0) },
+    }),
+    db.videoAsset.updateMany({
+      where: { provider: 'BUNNY', providerVideoId: upload.videoId },
+      data: { sizeBytes: BigInt(0) },
+    }),
+  ]);
   const cleanup = await cleanupBunnyStreamVideosBestEffort(
     [{ providerId: 'bunny', videoId: upload.videoId }],
     AbortSignal.timeout(REMOVAL_TIMEOUT_MS)
@@ -207,7 +219,8 @@ export class BunnyUploadRejectedError extends Error {
  * `checkBunnyUpload` runs before that transaction, and a webhook can settle or
  * reject the same upload in between. Its changes to the rows that bill the upload
  * would then miss the row about to be written. Locking the ledger row makes the
- * two take turns: whichever goes second sees what the first one did.
+ * two take turns. A verdict that came first is read here. One that comes after
+ * waits for this transaction and then finds the new row among those it updates.
  */
 export async function settleBunnySizeForAttach(
   tx: Prisma.TransactionClient,

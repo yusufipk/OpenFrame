@@ -127,8 +127,10 @@ export const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
   'invite-mail': { windowMs: 60 * 60 * 1000, maxRequests: 5 },
   // Per account: codes sent to a Telegram chat, and guesses at one.
   'telegram-code': { windowMs: 60 * 60 * 1000, maxRequests: 5 },
-  // Codes one chat can be sent, whichever accounts ask for them.
+  // Codes one chat can be sent, whichever accounts ask for them. Other accounts
+  // can use that up, so each account keeps one code an hour for a chat on top.
   'telegram-code-chat': { windowMs: 60 * 60 * 1000, maxRequests: 10 },
+  'telegram-code-own': { windowMs: 60 * 60 * 1000, maxRequests: 1 },
   // Live review: taking a new seat in a room, and returning to one already held.
   'live-join': { windowMs: 60 * 1000, maxRequests: 12 },
   'live-rejoin': { windowMs: 60 * 1000, maxRequests: 60 },

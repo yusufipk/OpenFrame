@@ -365,6 +365,30 @@ describe('attaching a Bunny upload', () => {
     ).toBe(BigInt(30) * MIB);
   });
 
+  it('stops billing a row that was attached before the file turned out too large', async () => {
+    const { response, grant, owner } = await initAndAttach(BigInt(100) * MIB, null);
+    expect(response.status).toBe(201);
+    await createVideoAsset({
+      videoId: (await db.video.findFirstOrThrow()).id,
+      billedUserId: owner.id,
+      provider: 'BUNNY',
+      providerVideoId: grant.videoId,
+      sizeBytes: BigInt(100) * MIB,
+    });
+
+    originalBytes = BigInt(40) * GIB;
+    expect((await checkBunnyUpload(grant.videoId, { fromWebhook: true })).verdict).toBe('rejected');
+
+    expect(deletedGuids).toEqual([grant.videoId]);
+    expect(
+      (await db.videoVersion.findFirstOrThrow({ where: { providerId: 'bunny' } })).sizeBytes
+    ).toBe(BigInt(0));
+    expect(
+      (await db.videoAsset.findFirstOrThrow({ where: { providerVideoId: grant.videoId } }))
+        .sizeBytes
+    ).toBe(BigInt(0));
+  });
+
   it('removes the Bunny video again when the upload cannot be written down', async () => {
     const { owner, project } = await seedProject({ ownerUser: await createSubscribedUser() });
     signedInAs(owner);

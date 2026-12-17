@@ -178,6 +178,11 @@ export async function POST(request: NextRequest) {
       // delivered it. Otherwise this endpoint would message any chat that has
       // ever started the bot, and say which ids those are.
       if (current?.telegramVerifiedChatId !== telegramChatId) {
+        // One chat has one spelling here. With leading zeros the same chat
+        // could be asked for under many, each with a ceiling of its own.
+        if (!/^-?[1-9]\d{0,19}$/.test(telegramChatId)) {
+          return apiErrors.badRequest('Invalid Chat ID format');
+        }
         const codeLimit = await checkRateLimit(`telegram-code:${userId}`, 'telegram-code');
         if (!codeLimit.allowed) {
           return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
@@ -187,7 +192,16 @@ export async function POST(request: NextRequest) {
           'telegram-code-chat'
         );
         if (!chatLimit.allowed) {
-          return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
+          // The chat's ceiling is shared, so accounts that do not own the chat
+          // could keep it full. One code an hour still goes through for each
+          // account, which is all the chat's owner needs to prove it.
+          const ownLimit = await checkRateLimit(
+            `telegram-code-own:${userId}:${telegramChatId}`,
+            'telegram-code-own'
+          );
+          if (!ownLimit.allowed) {
+            return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
+          }
         }
 
         const code = randomInt(0, 1_000_000).toString().padStart(6, '0');

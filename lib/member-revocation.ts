@@ -97,17 +97,12 @@ export async function cancelPendingInvitationsFor(
 export async function cancelContentInvitations(
   tx: Prisma.TransactionClient,
   userId: string,
-  target: { projectId: string; folderIds: string[] } | { projectId: string; videoId: string }
+  target: { projectId: string; folderIds: string[]; videoIds: string[] }
 ): Promise<void> {
-  const where: Prisma.InvitationWhereInput =
-    'videoId' in target
-      ? { videoId: target.videoId }
-      : {
-          OR: [
-            { folderId: { in: target.folderIds } },
-            { video: { folderId: { in: target.folderIds } } },
-          ],
-        };
+  if (target.folderIds.length === 0 && target.videoIds.length === 0) return;
+  const where: Prisma.InvitationWhereInput = {
+    OR: [{ folderId: { in: target.folderIds } }, { videoId: { in: target.videoIds } }],
+  };
   const person = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
   await tx.invitation.updateMany({
     where: {

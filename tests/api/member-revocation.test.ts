@@ -454,6 +454,65 @@ describe('taking a folder or video grant away', () => {
     });
   });
 
+  it('keeps what belongs to a folder or video further down that the person still manages', async () => {
+    const f = await fixture();
+    const admin = await folderAdmin(f);
+    const inner = await db.projectFolder.findFirstOrThrow({ where: { parentId: f.folder.id } });
+    const deeper = await db.projectFolder.create({
+      data: { projectId: f.project.id, name: 'Deeper', parentId: inner.id },
+    });
+    const looseClip = await db.video.create({
+      data: { projectId: f.project.id, title: 'Clip beside Inner', folderId: f.folder.id },
+    });
+    const ownClip = await db.video.create({
+      data: { projectId: f.project.id, title: 'Their own clip', folderId: f.folder.id },
+    });
+    // Grants of the person's own, under the folder they are being taken off.
+    await db.projectFolderMember.create({
+      data: { folderId: inner.id, userId: f.member.id, role: 'ADMIN' },
+    });
+    await db.videoMember.create({
+      data: { videoId: ownClip.id, userId: f.member.id, role: 'ADMIN' },
+    });
+    const sentFrom = (target: { folderId?: string; videoId?: string }) =>
+      createInvitation({
+        invitedById: f.member.id,
+        scope: target.videoId ? 'VIDEO' : 'FOLDER',
+        projectId: f.project.id,
+        ...target,
+      });
+    const further = {
+      onDeeper: await sentFrom({ folderId: deeper.id }),
+      onLooseClip: await sentFrom({ videoId: looseClip.id }),
+      onOwnClip: await sentFrom({ videoId: ownClip.id }),
+      waitingOnInner: await createInvitation({
+        invitedById: f.owner.id,
+        email: f.member.email!,
+        scope: 'FOLDER',
+        projectId: f.project.id,
+        folderId: inner.id,
+        role: 'ADMIN',
+      }),
+    };
+    signedInAs(f.owner);
+
+    const response = await revoke(f, { folderId: f.folder.id, memberId: admin.grantRow.id });
+
+    expect(response.status).toBe(200);
+    expect(await statuses(admin.sent)).toEqual({
+      onFolder: 'CANCELED',
+      below: 'PENDING',
+      onClip: 'PENDING',
+    });
+    expect(await statuses(further)).toEqual({
+      onDeeper: 'PENDING',
+      onLooseClip: 'CANCELED',
+      onOwnClip: 'PENDING',
+      waitingOnInner: 'PENDING',
+    });
+    expect(await statuses({ waiting: admin.waiting })).toEqual({ waiting: 'CANCELED' });
+  });
+
   it('leaves the invitations of someone who still manages the project', async () => {
     const f = await fixture();
     const admin = await folderAdmin(f);

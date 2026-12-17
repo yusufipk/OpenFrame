@@ -184,15 +184,38 @@ describe('proving a Telegram chat', () => {
         statuses.push((await post({ channel: 'telegram', telegramChatId: CHAT })).status);
       }
     }
-    signedInAs(await createUser());
+    // The chat's own ceiling is used up now. Whoever owns the chat can still ask
+    // for a code from their account, once, so nobody else can shut them out.
+    const owner = await createUser();
+    signedInAs(owner);
 
-    const eleventh = await post({ channel: 'telegram', telegramChatId: CHAT });
+    const first = await post({ channel: 'telegram', telegramChatId: CHAT });
+    const second = await post({ channel: 'telegram', telegramChatId: CHAT });
+    const proven = await post({ channel: 'telegram-verify', code: codeFrom(sent.at(-1)) });
     const anotherChat = await post({ channel: 'telegram', telegramChatId: OTHER_CHAT });
 
     expect(statuses).toEqual(Array(10).fill(200));
-    expect(eleventh.status).toBe(429);
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(429);
+    expect(sent.filter((message) => message.chat_id === CHAT)).toHaveLength(11);
+    expect(proven.status).toBe(200);
+    expect(
+      (await db.notificationSetting.findUniqueOrThrow({ where: { userId: owner.id } }))
+        .telegramVerifiedChatId
+    ).toBe(CHAT);
     expect(anotherChat.status).toBe(200);
-    expect(sent.filter((message) => message.chat_id === CHAT)).toHaveLength(10);
+  });
+
+  it('takes a chat id in one spelling only, so a chat has one ceiling', async () => {
+    signedInAs(await createUser());
+
+    for (const spelling of [`0${CHAT}`, `00${CHAT}`, `-0${CHAT}`, '0']) {
+      const response = await post({ channel: 'telegram', telegramChatId: spelling });
+      expect(response.status).toBe(400);
+      expect(await readError(response)).toBe('Invalid Chat ID format');
+    }
+    expect(sent).toEqual([]);
+    expect((await post({ channel: 'telegram', telegramChatId: `-${CHAT}` })).status).toBe(200);
   });
 
   it('counts guesses sent side by side one at a time', async () => {

@@ -261,6 +261,17 @@ function enqueue(room: Room, task: () => Promise<void>, source?: Socket) {
 function participantRow(room: Room, id: string) {
   return room.snapshot.participants.find((item) => item.id === id);
 }
+/**
+ * Marks a participant whose socket was turned away as no longer seated. Its
+ * ticket has been redeemed, which the join endpoint reads as a seat taken, and
+ * the browser comes straight back for another ticket. Left alone, that seat
+ * would be counted for as long as the browser kept trying.
+ */
+async function releaseSeat(participantId: string) {
+  await db.liveReviewParticipant
+    .update({ where: { id: participantId }, data: { lastSeenAt: new Date(0) } })
+    .catch(() => undefined);
+}
 async function authSocket(socket: Socket, ticket: string) {
   const claim = await redeemLiveTicket(ticket);
   if (!claim) {
@@ -292,6 +303,7 @@ async function authSocket(socket: Socket, ticket: string) {
   }
   const previous = room.sockets.get(participant.id);
   if (!previous && room.sockets.size >= LIVE_MAX_PARTICIPANTS) {
+    await releaseSeat(participant.id);
     socket.close(1008, 'Room full');
     return;
   }
@@ -307,6 +319,7 @@ async function authSocket(socket: Socket, ticket: string) {
     let held = 0;
     for (const other of room.sockets.values()) if (other.data.viewerKey === viewerKey) held++;
     if (held >= LIVE_MAX_SEATS_PER_VIEWER) {
+      await releaseSeat(participant.id);
       socket.close(1008, 'Too many connections');
       return;
     }

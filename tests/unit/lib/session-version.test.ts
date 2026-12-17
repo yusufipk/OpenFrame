@@ -1,8 +1,35 @@
 import bcrypt from 'bcryptjs';
-import { describe, expect, it, vi } from 'vitest';
-import { DUMMY_PASSWORD_HASH, isCurrentSession, isSessionCookie } from '@/lib/auth';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  clearSessionCookies,
+  DUMMY_PASSWORD_HASH,
+  isCurrentSession,
+  mentionsSessionCookie,
+  readSessionCookieState,
+  sessionCookieNames,
+} from '@/lib/auth';
+// The parser Auth.js reads the Cookie header with. It is not part of the
+// package's public entry points, so it is reached by path.
+import { parse as parseAsAuthJs } from '../../../node_modules/@auth/core/lib/vendored/cookie.js';
 
 vi.mock('@/lib/db', () => ({ db: {} }));
+
+// The request the sign-in callback runs in: its Cookie header, and the cookies
+// the response is told to set.
+const request = vi.hoisted(() => ({
+  cookieHeader: '' as string | null,
+  expired: [] as Array<{ name: string; value: string; options: Record<string, unknown> }>,
+}));
+vi.mock('next/headers', () => ({
+  headers: async () => {
+    if (request.cookieHeader === null) throw new Error('called outside a request');
+    return new Headers(request.cookieHeader ? { cookie: request.cookieHeader } : {});
+  },
+  cookies: async () => ({
+    set: (name: string, value: string, options: Record<string, unknown>) =>
+      request.expired.push({ name, value, options }),
+  }),
+}));
 
 describe('session versions', () => {
   it('keeps pre-deployment sessions only until the first password change', () => {
@@ -38,35 +65,126 @@ describe('the placeholder password hash', () => {
   });
 });
 
-// Auth.js joins every non-empty cookie whose name starts with its session cookie
-// name into the session it reads. The check that decides whether a browser is
-// signed out has to count the same cookies, or a name it skips still signs in.
-describe('recognising a session cookie', () => {
+// The sign-in callback has to know whether Auth.js is about to read a session
+// from the request. Auth.js parses the Cookie header with its own parser, so the
+// check is held against that parser here: every header it reads a session from
+// has to count, including the ones written so that two parsers disagree.
+function authJsReadsASession(cookieHeader: string): boolean {
+  return Object.entries(parseAsAuthJs(cookieHeader)).some(
+    ([name, value]) =>
+      (name.startsWith('authjs.session-token') ||
+        name.startsWith('__Secure-authjs.session-token')) &&
+      Boolean(value)
+  );
+}
+
+describe('recognising a session in the Cookie header', () => {
   it.each([
-    'authjs.session-token',
-    'authjs.session-token.0',
-    'authjs.session-token.12',
-    '__Secure-authjs.session-token',
-    '__Secure-authjs.session-token.1',
-    'authjs.session-tokenX',
-    '__Secure-authjs.session-token-old',
-    'authjs.session-token.not-a-number',
-  ])('counts %s', (name) => {
-    expect(isSessionCookie({ name, value: 'jwt' })).toBe(true);
+    ['the plain cookie', 'authjs.session-token=jwt'],
+    ['the secure cookie', '__Secure-authjs.session-token=jwt'],
+    ['a chunked cookie', 'authjs.session-token.0=jw; authjs.session-token.1=t'],
+    ['a cookie among others', 'theme=dark; __Secure-authjs.session-token=jwt; lang=tr'],
+    ['a name sent again with no value', 'authjs.session-token=jwt; authjs.session-token='],
+    [
+      'a secure name sent again with no value',
+      '__Secure-authjs.session-token=jwt; __Secure-authjs.session-token=',
+    ],
+    ['a chunk sent again with no value', 'authjs.session-token.0=jwt; authjs.session-token.0='],
+    ['a tab in front of the name', 'theme=dark;\t__Secure-authjs.session-token=jwt'],
+    ['spaces in front of the name', 'theme=dark;    authjs.session-token=jwt'],
+    ['a space before the equals sign', 'authjs.session-token =jwt'],
+    ['a pair with no name in front', '=x; authjs.session-token=jwt'],
+    ['a bare word in front', 'theme; authjs.session-token=jwt'],
+    ['a quoted value', 'authjs.session-token="jwt"'],
+  ])('counts %s, which Auth.js reads as a session', (_label, header) => {
+    expect(authJsReadsASession(header)).toBe(true);
+    expect(mentionsSessionCookie(header)).toBe(true);
   });
 
   it.each([
-    'authjs.csrf-token',
-    'authjs.callback-url',
-    '__Host-authjs.csrf-token',
-    'session-token',
-    'xauthjs.session-token',
-    'openframe_guest_identity',
-  ])('does not count %s', (name) => {
-    expect(isSessionCookie({ name, value: 'jwt' })).toBe(false);
+    ['no cookies', ''],
+    ['the other Auth.js cookies', 'authjs.csrf-token=a; authjs.callback-url=b'],
+    ['a guest identity', 'openframe_guest_identity=abc; theme=dark'],
+  ])('does not count %s', (_label, header) => {
+    expect(authJsReadsASession(header)).toBe(false);
+    expect(mentionsSessionCookie(header)).toBe(false);
   });
 
-  it('ignores a cookie with no value, as Auth.js does', () => {
-    expect(isSessionCookie({ name: 'authjs.session-token', value: '' })).toBe(false);
+  it('names every session cookie in the header once, for expiring them', () => {
+    expect(
+      sessionCookieNames(
+        'theme=dark; authjs.session-token.0=a; authjs.session-token.1=b;\t__Secure-authjs.session-token=c; authjs.session-token.0=; authjs.csrf-token=d'
+      )
+    ).toEqual([
+      'authjs.session-token.0',
+      'authjs.session-token.1',
+      '__Secure-authjs.session-token',
+    ]);
+    expect(sessionCookieNames('')).toEqual([]);
+  });
+});
+
+describe('reading the session at an OAuth callback', () => {
+  const live = vi.fn(async () => true);
+  const stale = vi.fn(async () => false);
+
+  beforeEach(() => {
+    request.cookieHeader = '';
+    request.expired.length = 0;
+    live.mockClear();
+    stale.mockClear();
+  });
+
+  it('reports no session, and does not look one up, when the header names none', async () => {
+    request.cookieHeader = 'theme=dark; authjs.csrf-token=a';
+
+    expect(await readSessionCookieState(live)).toEqual({ state: 'none', names: [] });
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it('tells a live session from one that no longer passes', async () => {
+    request.cookieHeader = '__Secure-authjs.session-token=jwt';
+
+    expect((await readSessionCookieState(live))?.state).toBe('live');
+    expect((await readSessionCookieState(stale))?.state).toBe('stale');
+  });
+
+  it.each([
+    ['sent again with no value', 'authjs.session-token=jwt; authjs.session-token='],
+    ['behind a tab', 'theme=dark;\t__Secure-authjs.session-token=jwt'],
+  ])('never reports no session for a cookie %s', async (_label, header) => {
+    request.cookieHeader = header;
+
+    expect((await readSessionCookieState(stale))?.state).toBe('stale');
+    expect(stale).toHaveBeenCalledOnce();
+  });
+
+  it('hands back every chunk of a stale session for expiring', async () => {
+    request.cookieHeader = 'authjs.session-token.0=a; authjs.session-token.1=b; theme=dark';
+
+    expect(await readSessionCookieState(stale)).toEqual({
+      state: 'stale',
+      names: ['authjs.session-token.0', 'authjs.session-token.1'],
+    });
+  });
+
+  it('gives no answer at all when the request cannot be read', async () => {
+    request.cookieHeader = null;
+
+    expect(await readSessionCookieState(live)).toBeNull();
+    expect(live).not.toHaveBeenCalled();
+  });
+
+  it('expires each cookie it is given, the secure ones as secure', async () => {
+    await clearSessionCookies(['authjs.session-token.0', '__Secure-authjs.session-token']);
+
+    expect(request.expired.map(({ name, value }) => ({ name, value }))).toEqual([
+      { name: 'authjs.session-token.0', value: '' },
+      { name: '__Secure-authjs.session-token', value: '' },
+    ]);
+    expect(request.expired.map(({ options }) => [options.maxAge, options.secure])).toEqual([
+      [0, false],
+      [0, true],
+    ]);
   });
 });

@@ -7,7 +7,7 @@ import bcrypt from 'bcryptjs';
 import { db } from '@/lib/db';
 import { ProjectMemberRole, WorkspaceMemberRole } from '@prisma/client';
 import { hasBillingAccess, startCardlessTrialOnSignup } from '@/lib/billing';
-import { cookies } from 'next/headers';
+import { cookies, headers } from 'next/headers';
 import { isEmailVerificationEnabled } from '@/lib/email-verification';
 import {
   decideOAuthSignIn,
@@ -22,31 +22,61 @@ import {
 // was not kept.
 export const DUMMY_PASSWORD_HASH = '$2b$12$h.iSsBkW04whrZGUoVNVnuz4fKaUnfbdwjudgjhMcs3I5r7i6kTqq';
 
-// Auth.js reads every non-empty cookie whose name starts with its session cookie
-// name as a piece of the session, which is how it supports chunked cookies. The
-// same rule is used here, for both the plain and the `__Secure-` name: a narrower
-// match would leave a name this check skips and Auth.js still reads.
-const SESSION_COOKIE_PREFIXES = ['authjs.session-token', '__Secure-authjs.session-token'];
+const SESSION_COOKIE_NAME = 'authjs.session-token';
 
-export function isSessionCookie(cookie: { name: string; value: string }): boolean {
-  return (
-    cookie.value !== '' && SESSION_COOKIE_PREFIXES.some((prefix) => cookie.name.startsWith(prefix))
-  );
+/**
+ * Whether a Cookie header carries anything Auth.js could read as a session.
+ *
+ * Auth.js parses the raw header itself, and joins every non-empty cookie whose
+ * name starts with its session cookie name, with or without the `__Secure-`
+ * prefix. Its parser and the framework's do not agree on a header written to
+ * confuse them: for a name sent twice one keeps the first value and the other
+ * the last, and only one of them trims a tab in front of a name. So the header
+ * is not parsed here. Any mention of the name counts, which can only err towards
+ * treating a browser as signed in.
+ */
+export function mentionsSessionCookie(cookieHeader: string): boolean {
+  return cookieHeader.toLowerCase().includes(SESSION_COOKIE_NAME);
 }
 
-/** The session cookies on this request, or null when the request cannot be read. */
-async function readSessionCookieNames(): Promise<string[] | null> {
+/** The session cookie names in a Cookie header, for expiring them. */
+export function sessionCookieNames(cookieHeader: string): string[] {
+  const names = new Set<string>();
+  for (const pair of cookieHeader.split(';')) {
+    const name = pair.split('=', 1)[0].trim();
+    if (
+      name.startsWith(SESSION_COOKIE_NAME) ||
+      name.startsWith(`__Secure-${SESSION_COOKIE_NAME}`)
+    ) {
+      names.add(name);
+    }
+  }
+  return [...names];
+}
+
+/**
+ * What the request's cookies amount to at an OAuth callback, with the names to
+ * expire if the session turns out to be stale. Null when the Cookie header
+ * cannot be read: there is then no telling what Auth.js is about to read as the
+ * session, and the caller lets nothing through on a guess.
+ */
+export async function readSessionCookieState(
+  isLive: () => Promise<boolean>
+): Promise<{ state: SessionCookieState; names: string[] } | null> {
+  let cookieHeader: string;
   try {
-    return (await cookies())
-      .getAll()
-      .filter(isSessionCookie)
-      .map((cookie) => cookie.name);
+    cookieHeader = (await headers()).get('cookie') ?? '';
   } catch {
     return null;
   }
+  if (!mentionsSessionCookie(cookieHeader)) return { state: 'none', names: [] };
+  return {
+    state: (await isLive()) ? 'live' : 'stale',
+    names: sessionCookieNames(cookieHeader),
+  };
 }
 
-async function clearSessionCookies(names: string[]): Promise<void> {
+export async function clearSessionCookies(names: string[]): Promise<void> {
   try {
     const store = await cookies();
     for (const name of names) {
@@ -157,24 +187,20 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       // Credentials sign-in is handled by the authorize() function above
       if (account?.provider === 'credentials') return true;
 
-      const sessionCookies = await readSessionCookieNames();
-      // Without the cookies there is no telling what Auth.js is about to read
-      // as the session, so nothing is let through on a guess.
-      if (sessionCookies === null) return '/login?error=Default';
-      let sessionState: SessionCookieState = 'none';
-      if (sessionCookies.length > 0) {
-        sessionState = (await auth())?.user?.id ? 'live' : 'stale';
-      }
+      const cookieState = await readSessionCookieState(async () =>
+        Boolean((await auth())?.user?.id)
+      );
+      if (cookieState === null) return '/login?error=Default';
 
       const decision = await decideOAuthSignIn({
         account,
         profile: profile as OAuthProfileInput | undefined,
-        session: sessionState,
+        session: cookieState.state,
       });
       // A cookie that no longer passes the jwt callback is dropped here, so the
       // next attempt from this browser starts signed out.
-      if (decision !== true && sessionState === 'stale') {
-        await clearSessionCookies(sessionCookies);
+      if (decision !== true && cookieState.state === 'stale') {
+        await clearSessionCookies(cookieState.names);
       }
       return decision;
     },
