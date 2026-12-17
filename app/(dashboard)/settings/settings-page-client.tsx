@@ -66,6 +66,7 @@ function formatInvoiceAmount(amountInMinorUnits: number, currency: string) {
 
 interface NotificationSettings {
   telegramChatId: string | null;
+  telegramVerifiedChatId?: string | null;
   telegramEnabled: boolean;
   emailEnabled: boolean;
   onNewVideo: boolean;
@@ -217,6 +218,11 @@ export default function SettingsPage({
 
   // Form state for Telegram chat ID (separate from saved settings for editing)
   const [telegramChatId, setTelegramChatId] = useState('');
+  const [telegramCode, setTelegramCode] = useState('');
+  const [telegramCodeSent, setTelegramCodeSent] = useState(false);
+  const [verifyingTelegram, setVerifyingTelegram] = useState(false);
+  const telegramVerified =
+    telegramChatId !== '' && telegramChatId === settings.telegramVerifiedChatId;
 
   const hasScheduledCancellation = Boolean(
     billing?.subscription.cancelAtPeriodEnd || billing?.subscription.cancelAt
@@ -282,6 +288,8 @@ export default function SettingsPage({
         body: JSON.stringify({
           ...settings,
           telegramChatId: telegramChatId || null,
+          // An unverified chat cannot be switched on, so it is saved switched off.
+          telegramEnabled: settings.telegramEnabled && telegramVerified,
         }),
       });
 
@@ -298,7 +306,7 @@ export default function SettingsPage({
     } finally {
       setSaving(false);
     }
-  }, [settings, telegramChatId, showMessage]);
+  }, [settings, telegramChatId, telegramVerified, showMessage]);
 
   // Saved on toggle, apart from the notification form and its Save button.
   const togglePreference = async () => {
@@ -342,6 +350,7 @@ export default function SettingsPage({
         const data = await res.json();
         if (res.ok) {
           showMessage('success', data.data.message);
+          if (data.data.verificationRequired) setTelegramCodeSent(true);
         } else {
           showMessage('error', data.error || 'Test failed');
         }
@@ -353,6 +362,31 @@ export default function SettingsPage({
     },
     [telegramChatId, showMessage]
   );
+
+  const handleVerifyTelegram = useCallback(async () => {
+    setVerifyingTelegram(true);
+    try {
+      const res = await fetch('/api/settings/notifications', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ channel: 'telegram-verify', code: telegramCode }),
+      });
+      const data = await res.json();
+      if (res.ok) {
+        setSettings(data.data.settings);
+        setTelegramChatId(data.data.settings.telegramChatId || '');
+        setTelegramCode('');
+        setTelegramCodeSent(false);
+        showMessage('success', data.data.message);
+      } else {
+        showMessage('error', data.error || 'Verification failed');
+      }
+    } catch {
+      showMessage('error', 'Verification failed');
+    } finally {
+      setVerifyingTelegram(false);
+    }
+  }, [telegramCode, showMessage]);
 
   const refreshBilling = useCallback(async () => {
     const [billingRes, storageRes] = await Promise.all([
@@ -987,40 +1021,93 @@ export default function SettingsPage({
                     and send <code className="bg-muted px-1 rounded text-xs">/start</code> so it can
                     message you
                   </li>
-                  <li>Paste your Chat ID below and enable notifications</li>
+                  <li>Paste your Chat ID below and enter the code the bot sends you</li>
                 </ol>
               </div>
 
               <div>
                 <Label htmlFor="telegram-chat-id">Your Chat ID</Label>
-                <Input
-                  id="telegram-chat-id"
-                  placeholder="123456789"
-                  value={telegramChatId}
-                  onChange={(e) => setTelegramChatId(e.target.value)}
-                  className="mt-1 font-mono"
-                />
+                <div className="mt-1 flex items-center gap-2">
+                  <Input
+                    id="telegram-chat-id"
+                    placeholder="123456789"
+                    value={telegramChatId}
+                    onChange={(e) => {
+                      setTelegramChatId(e.target.value.trim());
+                      setTelegramCodeSent(false);
+                      setTelegramCode('');
+                    }}
+                    className="font-mono"
+                  />
+                  {telegramVerified ? (
+                    <Badge variant="secondary" className="shrink-0 gap-1">
+                      <CheckCircle2 className="h-3 w-3" />
+                      Verified
+                    </Badge>
+                  ) : (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      className="shrink-0"
+                      onClick={() => handleTest('telegram')}
+                      disabled={!telegramChatId || testing === 'telegram'}
+                    >
+                      {testing === 'telegram' && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                      Send code
+                    </Button>
+                  )}
+                </div>
               </div>
 
+              {telegramCodeSent && !telegramVerified && (
+                <div>
+                  <Label htmlFor="telegram-code">Code from the bot</Label>
+                  <div className="mt-1 flex items-center gap-2">
+                    <Input
+                      id="telegram-code"
+                      inputMode="numeric"
+                      autoComplete="one-time-code"
+                      maxLength={6}
+                      placeholder="123456"
+                      value={telegramCode}
+                      onChange={(e) => setTelegramCode(e.target.value.replace(/\D/g, ''))}
+                      className="font-mono"
+                    />
+                    <Button
+                      type="button"
+                      className="shrink-0"
+                      onClick={handleVerifyTelegram}
+                      disabled={telegramCode.length !== 6 || verifyingTelegram}
+                    >
+                      {verifyingTelegram && <Loader2 className="h-4 w-4 animate-spin mr-2" />}
+                      Verify
+                    </Button>
+                  </div>
+                </div>
+              )}
+
               <ToggleButton
-                enabled={settings.telegramEnabled}
+                enabled={settings.telegramEnabled && telegramVerified}
                 onToggle={() => setSettings((s) => ({ ...s, telegramEnabled: !s.telegramEnabled }))}
                 label="Enable Telegram notifications"
+                disabled={!telegramVerified}
               />
 
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => handleTest('telegram')}
-                disabled={!telegramChatId || testing === 'telegram'}
-              >
-                {testing === 'telegram' ? (
-                  <Loader2 className="h-4 w-4 animate-spin mr-2" />
-                ) : (
-                  <Send className="h-4 w-4 mr-2" />
-                )}
-                Send Test Message
-              </Button>
+              {telegramVerified && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => handleTest('telegram')}
+                  disabled={testing === 'telegram'}
+                >
+                  {testing === 'telegram' ? (
+                    <Loader2 className="h-4 w-4 animate-spin mr-2" />
+                  ) : (
+                    <Send className="h-4 w-4 mr-2" />
+                  )}
+                  Send Test Message
+                </Button>
+              )}
             </CardContent>
           </Card>
 

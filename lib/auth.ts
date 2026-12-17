@@ -7,12 +7,50 @@ import bcrypt from 'bcryptjs';
 import { db } from '@/lib/db';
 import { ProjectMemberRole, WorkspaceMemberRole } from '@prisma/client';
 import { hasBillingAccess, startCardlessTrialOnSignup } from '@/lib/billing';
-import { isInviteCodeRequired } from '@/lib/feature-flags';
+import { cookies } from 'next/headers';
 import { isEmailVerificationEnabled } from '@/lib/email-verification';
+import {
+  decideOAuthSignIn,
+  type OAuthProfileInput,
+  type SessionCookieState,
+} from '@/lib/oauth-sign-in';
 
-// Dummy hash for timing-safe comparison when user doesn't exist
-// This prevents user enumeration via timing attacks
-const DUMMY_HASH = '$2a$12$000000000000000000000uGG3k3xK2CVTxXrT7VW2sGd1XrY6Ky';
+// Compared against when no account matches, so a sign-in attempt costs the same
+// bcrypt work whether or not the address exists. It has to be a well-formed
+// 60-character hash at the same cost as real ones: bcryptjs returns at once,
+// without hashing, for anything shorter. The password behind it was random and
+// was not kept.
+export const DUMMY_PASSWORD_HASH = '$2b$12$h.iSsBkW04whrZGUoVNVnuz4fKaUnfbdwjudgjhMcs3I5r7i6kTqq';
+
+const SESSION_COOKIE_PATTERN = /^(?:__Secure-)?authjs\.session-token(?:\.\d+)?$/;
+
+async function readSessionCookieNames(): Promise<string[]> {
+  try {
+    return (await cookies())
+      .getAll()
+      .map((cookie) => cookie.name)
+      .filter((name) => SESSION_COOKIE_PATTERN.test(name));
+  } catch {
+    return [];
+  }
+}
+
+async function clearSessionCookies(names: string[]): Promise<void> {
+  try {
+    const store = await cookies();
+    for (const name of names) {
+      store.set(name, '', {
+        maxAge: 0,
+        path: '/',
+        httpOnly: true,
+        sameSite: 'lax',
+        secure: name.startsWith('__Secure-'),
+      });
+    }
+  } catch {
+    // Outside a request that can write cookies there is nothing to clear.
+  }
+}
 
 export function isCurrentSession(account: { sessionVersion: number } | null, version: unknown) {
   // Sessions issued before versioning remain valid until the first change.
@@ -45,7 +83,7 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
 
         // Always perform bcrypt comparison to prevent timing attacks
         // If user doesn't exist, compare against dummy hash
-        const hashToCompare = user?.password || DUMMY_HASH;
+        const hashToCompare = user?.password || DUMMY_PASSWORD_HASH;
         const isValidPassword = await bcrypt.compare(password, hashToCompare);
 
         // Only return user if they exist AND password is valid
@@ -108,32 +146,23 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       // Credentials sign-in is handled by the authorize() function above
       if (account?.provider === 'credentials') return true;
 
-      // Reject OAuth sign-ins where the provider email is not verified.
-      // Google always sets email_verified: true. GitHub does not guarantee it.
-      if (profile && profile.email_verified === false) {
-        return '/login?error=OAuthEmailNotVerified';
+      const sessionCookies = await readSessionCookieNames();
+      let sessionState: SessionCookieState = 'none';
+      if (sessionCookies.length > 0) {
+        sessionState = (await auth())?.user?.id ? 'live' : 'stale';
       }
 
-      // OAuth sign-in: allow existing OAuth accounts regardless of invite setting
-      if (account?.providerAccountId && account?.provider) {
-        const existingAccount = await db.account.findUnique({
-          where: {
-            provider_providerAccountId: {
-              provider: account.provider,
-              providerAccountId: account.providerAccountId,
-            },
-          },
-          select: { id: true },
-        });
-        if (existingAccount) return true;
+      const decision = await decideOAuthSignIn({
+        account,
+        profile: profile as OAuthProfileInput | undefined,
+        session: sessionState,
+      });
+      // A cookie that no longer passes the jwt callback is dropped here, so the
+      // next attempt from this browser starts signed out.
+      if (decision !== true && sessionState === 'stale') {
+        await clearSessionCookies(sessionCookies);
       }
-
-      // New OAuth user: block when invite-only mode is active
-      if (isInviteCodeRequired()) {
-        return '/login?error=RegistrationClosed';
-      }
-
-      return true;
+      return decision;
     },
     async session({ session, token }) {
       if (token.sub && session.user) {

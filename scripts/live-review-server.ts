@@ -2,7 +2,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { Client } from 'pg';
 import { db } from '../lib/db';
 import { redeemLiveTicket } from '../lib/live-review/tickets';
-import { applyLiveStroke } from '../lib/live-review/strokes';
+import { applyLiveStroke, cleanLiveStroke } from '../lib/live-review/strokes';
 import { validateAnnotationStrokes } from '../lib/validation';
 import { PermissionScheduler, permissionCheckPhase } from '../lib/live-review/permission-scheduler';
 import {
@@ -570,14 +570,15 @@ async function handle(socket: Socket, input: LiveClientMessage) {
       error(socket, 'FORBIDDEN', strokeValid ? input.stroke.id : undefined);
       return;
     }
-    const previous = room.snapshot.strokes.find((stroke) => stroke.id === input.stroke.id);
+    const stroke = cleanLiveStroke(input.stroke);
+    const previous = room.snapshot.strokes.find((existing) => existing.id === stroke.id);
     const fromIndex = previous?.points.length ?? 0;
-    const change = applyLiveStroke(room.snapshot.strokes, input.stroke, participantId);
+    const change = applyLiveStroke(room.snapshot.strokes, stroke, participantId);
     if (change !== 'updated') {
-      error(socket, change === 'stale' ? 'STALE_STROKE' : 'CANVAS_LIMIT', input.stroke.id);
+      error(socket, change === 'stale' ? 'STALE_STROKE' : 'CANVAS_LIMIT', stroke.id);
       return;
     }
-    if (previous && fromIndex === input.stroke.points.length) return;
+    if (previous && fromIndex === stroke.points.length) return;
     const baseRevision = room.snapshot.revision++;
     publishDrawing(room, {
       type: 'stroke-delta',
@@ -588,13 +589,13 @@ async function handle(socket: Socket, input: LiveClientMessage) {
       revision: room.snapshot.revision,
       serverTime: Date.now(),
       stroke: {
-        id: input.stroke.id,
+        id: stroke.id,
         participantId,
-        color: input.stroke.color,
-        width: input.stroke.width,
+        color: stroke.color,
+        width: stroke.width,
       },
       fromIndex,
-      points: input.stroke.points.slice(fromIndex),
+      points: stroke.points.slice(fromIndex),
     });
     return;
   }

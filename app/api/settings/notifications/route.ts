@@ -1,11 +1,31 @@
+import { createHash, randomInt, timingSafeEqual } from 'node:crypto';
 import { NextRequest } from 'next/server';
+import type { NotificationSetting } from '@prisma/client';
 import { db } from '@/lib/db';
 import { auth } from '@/lib/auth';
-import { rateLimit } from '@/lib/rate-limit';
+import { checkRateLimit, rateLimit } from '@/lib/rate-limit';
 import nodemailer from 'nodemailer';
 import { testEmailHtml } from '@/lib/notifications';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { logError } from '@/lib/logger';
+
+const TELEGRAM_CODE_TTL_MS = 10 * 60 * 1000;
+const TELEGRAM_CODE_MAX_ATTEMPTS = 5;
+const TELEGRAM_CODE_REFUSAL = 'That code is wrong or has expired. Request a new one.';
+
+function hashTelegramCode(userId: string, code: string): string {
+  return createHash('sha256').update(`${userId}:${code}`).digest('hex');
+}
+
+/** The settings as the client sees them: everything except the pending code. */
+function shapeSettings(settings: NotificationSetting) {
+  const visible: Partial<NotificationSetting> = { ...settings };
+  delete visible.telegramCodeHash;
+  delete visible.telegramCodeChatId;
+  delete visible.telegramCodeExpiresAt;
+  delete visible.telegramCodeAttempts;
+  return visible;
+}
 
 // GET /api/settings/notifications — Fetch current notification preferences
 export async function GET() {
@@ -21,17 +41,20 @@ export async function GET() {
 
     // Return defaults if no settings exist yet
     const response = successResponse(
-      settings ?? {
-        telegramChatId: null,
-        telegramEnabled: false,
-        emailEnabled: false,
-        onNewVideo: true,
-        onNewVersion: true,
-        onNewComment: true,
-        onNewReply: true,
-        onApprovalEvents: true,
-        timezone: 'UTC',
-      }
+      settings
+        ? shapeSettings(settings)
+        : {
+            telegramChatId: null,
+            telegramVerifiedChatId: null,
+            telegramEnabled: false,
+            emailEnabled: false,
+            onNewVideo: true,
+            onNewVersion: true,
+            onNewComment: true,
+            onNewReply: true,
+            onApprovalEvents: true,
+            timezone: 'UTC',
+          }
     );
 
     return withCacheControl(response, 'private, max-age=30, stale-while-revalidate=60');
@@ -72,6 +95,16 @@ export async function PUT(request: NextRequest) {
     if (telegramEnabled && !telegramChatId) {
       return apiErrors.badRequest('Chat ID is required to enable Telegram notifications');
     }
+    // Telegram can only be switched on for the chat that read a code back.
+    if (telegramEnabled) {
+      const current = await db.notificationSetting.findUnique({
+        where: { userId: session.user.id },
+        select: { telegramVerifiedChatId: true },
+      });
+      if (current?.telegramVerifiedChatId !== telegramChatId) {
+        return apiErrors.badRequest('Verify this Chat ID before enabling Telegram notifications');
+      }
+    }
 
     const settings = await db.notificationSetting.upsert({
       where: { userId: session.user.id },
@@ -100,7 +133,7 @@ export async function PUT(request: NextRequest) {
       },
     });
 
-    const response = successResponse(settings);
+    const response = successResponse(shapeSettings(settings));
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     logError('Error updating notification settings:', error);
@@ -121,6 +154,7 @@ export async function POST(request: NextRequest) {
 
     const body = await request.json();
     const { channel, telegramChatId } = body;
+    const userId = session.user.id;
 
     if (channel === 'telegram') {
       const telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
@@ -130,8 +164,61 @@ export async function POST(request: NextRequest) {
       if (!telegramChatId) {
         return apiErrors.badRequest('Chat ID is required');
       }
-      if (!/^-?\d{1,20}$/.test(telegramChatId)) {
+      if (typeof telegramChatId !== 'string' || !/^-?\d{1,20}$/.test(telegramChatId)) {
         return apiErrors.badRequest('Invalid Chat ID format');
+      }
+
+      const current = await db.notificationSetting.findUnique({
+        where: { userId },
+        select: { telegramVerifiedChatId: true },
+      });
+
+      // A chat that has not proved it belongs to this user is sent one thing
+      // only, a short code, and the answer is the same whether or not Telegram
+      // delivered it. Otherwise this endpoint would message any chat that has
+      // ever started the bot, and say which ids those are.
+      if (current?.telegramVerifiedChatId !== telegramChatId) {
+        const codeLimit = await checkRateLimit(`telegram-code:${userId}`, 'telegram-code');
+        if (!codeLimit.allowed) {
+          return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
+        }
+
+        const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
+        const pendingCode = {
+          telegramCodeHash: hashTelegramCode(userId, code),
+          telegramCodeChatId: telegramChatId,
+          telegramCodeExpiresAt: new Date(Date.now() + TELEGRAM_CODE_TTL_MS),
+          telegramCodeAttempts: 0,
+        };
+        await db.notificationSetting.upsert({
+          where: { userId },
+          create: { userId, ...pendingCode },
+          update: pendingCode,
+        });
+
+        try {
+          const res = await fetch(`https://api.telegram.org/bot${telegramBotToken}/sendMessage`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              chat_id: telegramChatId,
+              text: `Your OpenFrame code is ${code}. It expires in 10 minutes. If you did not ask for it, ignore this message.`,
+              link_preview_options: { is_disabled: true },
+            }),
+            signal: AbortSignal.timeout(10_000),
+          });
+          if (!res.ok) logError('Telegram code delivery failed:', res.status);
+        } catch (telegramErr) {
+          logError('Telegram code delivery failed:', telegramErr);
+        }
+
+        return withCacheControl(
+          successResponse({
+            message: 'If the bot can reach that chat, a code is on its way.',
+            verificationRequired: true,
+          }),
+          'private, no-store'
+        );
       }
 
       const settingsUrl = `${process.env.NEXTAUTH_URL || ''}/settings`;
@@ -162,6 +249,58 @@ export async function POST(request: NextRequest) {
 
       const response = successResponse({ message: 'Test message sent to Telegram' });
       return withCacheControl(response, 'private, no-store');
+    }
+
+    if (channel === 'telegram-verify') {
+      const verifyLimit = await checkRateLimit(`telegram-verify:${userId}`, 'telegram-verify');
+      if (!verifyLimit.allowed) {
+        return apiErrors.rateLimited('Too many attempts. Try again later.');
+      }
+      const code = typeof body.code === 'string' ? body.code.trim() : '';
+      if (!/^\d{6}$/.test(code)) {
+        return apiErrors.badRequest('Enter the 6-digit code.');
+      }
+
+      const pending = await db.notificationSetting.findUnique({ where: { userId } });
+      if (
+        !pending?.telegramCodeHash ||
+        !pending.telegramCodeChatId ||
+        !pending.telegramCodeExpiresAt ||
+        pending.telegramCodeExpiresAt < new Date() ||
+        pending.telegramCodeAttempts >= TELEGRAM_CODE_MAX_ATTEMPTS
+      ) {
+        return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
+      }
+
+      const expected = Buffer.from(pending.telegramCodeHash, 'hex');
+      const given = Buffer.from(hashTelegramCode(userId, code), 'hex');
+      if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
+        await db.notificationSetting.update({
+          where: { userId },
+          data: { telegramCodeAttempts: { increment: 1 } },
+        });
+        return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
+      }
+
+      // Matched on the hash so one code cannot be redeemed twice.
+      const redeemed = await db.notificationSetting.updateMany({
+        where: { userId, telegramCodeHash: pending.telegramCodeHash },
+        data: {
+          telegramChatId: pending.telegramCodeChatId,
+          telegramVerifiedChatId: pending.telegramCodeChatId,
+          telegramCodeHash: null,
+          telegramCodeChatId: null,
+          telegramCodeExpiresAt: null,
+          telegramCodeAttempts: 0,
+        },
+      });
+      if (redeemed.count !== 1) return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
+
+      const verified = await db.notificationSetting.findUniqueOrThrow({ where: { userId } });
+      return withCacheControl(
+        successResponse({ message: 'Telegram chat verified', settings: shapeSettings(verified) }),
+        'private, no-store'
+      );
     }
 
     if (channel === 'email') {
@@ -196,7 +335,7 @@ export async function POST(request: NextRequest) {
       try {
         await transporter.sendMail({
           from: fromAddress,
-          to: user.email,
+          to: { name: '', address: user.email },
           subject: '[OpenFrame] Test notification',
           html: testEmailHtml(),
         });

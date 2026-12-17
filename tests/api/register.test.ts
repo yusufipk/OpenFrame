@@ -151,22 +151,128 @@ describe('POST /api/auth/register', () => {
     expect(createHash('sha256').update(rawToken!).digest('hex')).toBe(record.token);
   });
 
-  it('returns 409 for a duplicate email regardless of case, and does not touch the existing row', async () => {
+  // With mail configured the form gives the same answer for a taken address as
+  // for a free one, and the owner of the address hears about it by mail instead.
+  it('answers a taken address like a free one, changes nothing, and tells its owner by mail', async () => {
     const existing = await createUser({ email: 'taken@example.com', password: 'a-different-one' });
+
+    const taken = await post({ name: 'Impostor', email: 'TAKEN@example.com', password: PASSWORD });
+    const free = await post({ name: 'Impostor', email: 'free@example.com', password: PASSWORD });
+
+    expect(taken.status).toBe(free.status);
+    expect(taken.status).toBe(201);
+    const takenBody = await readData(taken);
+    const freeBody = await readData(free);
+    expect(Object.keys(takenBody).sort()).toEqual(Object.keys(freeBody).sort());
+    expect(takenBody.message).toBe(freeBody.message);
+    expect(takenBody.user).toEqual({ name: 'Impostor', email: 'taken@example.com' });
+    expect(Object.keys(freeBody.user).sort()).toEqual(['email', 'name']);
+
+    const stored = await db.user.findUniqueOrThrow({ where: { id: existing.id } });
+    expect(stored.password).toBe(existing.password);
+    expect(stored.name).toBe(existing.name);
+    expect(await db.verificationToken.count({ where: { identifier: 'taken@example.com' } })).toBe(
+      0
+    );
+    const notices = mailTo('taken@example.com');
+    expect(notices).toHaveLength(1);
+    expect(notices[0].subject).toBe('You already have an OpenFrame account');
+    expect(notices[0].html).not.toMatch(/token=/);
+  });
+
+  it('still returns 409 for a taken address when there is no mail to tell its owner', async () => {
+    vi.stubEnv('SMTP_HOST', '');
+    vi.stubEnv('SMTP_USER', '');
+    vi.stubEnv('SMTP_PASSWORD', '');
+    await createUser({ email: 'taken@example.com', password: 'a-different-one' });
 
     const response = await post({
       name: 'Impostor',
-      email: 'TAKEN@example.com',
+      email: 'taken@example.com',
       password: PASSWORD,
     });
 
     expect(response.status).toBe(409);
     expect(await db.user.count()).toBe(1);
-    const stored = await db.user.findUniqueOrThrow({ where: { id: existing.id } });
-    expect(stored.password).toBe(existing.password);
-    expect(stored.name).toBe(existing.name);
-    expect(sentMail()).toEqual([]);
   });
+
+  // Signing up with an address proves nothing about owning it. Until the
+  // address is verified, the next signup with it takes the pending row over.
+  it('lets a later signup replace one that never verified the address', async () => {
+    const squatter = await createUser({
+      email: 'ada@example.com',
+      name: 'Squatter',
+      password: 'the-squatters-password',
+      emailVerified: null,
+    });
+    const staleToken = await db.verificationToken.create({
+      data: {
+        identifier: 'ada@example.com',
+        token: 'f'.repeat(64),
+        expires: new Date(Date.now() + 60_000),
+      },
+    });
+
+    const response = await post({
+      name: 'Ada Lovelace',
+      email: 'ada@example.com',
+      password: PASSWORD,
+    });
+
+    expect(response.status).toBe(201);
+    expect(await db.user.count()).toBe(1);
+    const stored = await db.user.findUniqueOrThrow({ where: { id: squatter.id } });
+    expect(stored.name).toBe('Ada Lovelace');
+    expect(await bcrypt.compare(PASSWORD, stored.password!)).toBe(true);
+    expect(await bcrypt.compare('the-squatters-password', stored.password!)).toBe(false);
+    expect(stored.emailVerified).toBeNull();
+    // The link mailed to the earlier signup stops working.
+    expect(
+      await db.verificationToken.findUnique({ where: { token: staleToken.token } })
+    ).toBeNull();
+    expect(mailTo('ada@example.com')).toHaveLength(1);
+    expect(mailTo('ada@example.com')[0].subject).toBe('Verify your OpenFrame email address');
+  });
+
+  it('does not replace an unverified account that signs in through a provider', async () => {
+    const existing = await createUser({ email: 'ada@example.com', emailVerified: null });
+    await db.account.create({
+      data: {
+        userId: existing.id,
+        type: 'oauth',
+        provider: 'google',
+        providerAccountId: 'google-ada',
+      },
+    });
+
+    const response = await post({ name: 'Impostor', email: 'ada@example.com', password: PASSWORD });
+
+    expect(response.status).toBe(201);
+    const stored = await db.user.findUniqueOrThrow({ where: { id: existing.id } });
+    expect(stored.password).toBeNull();
+    expect(stored.name).toBe(existing.name);
+  });
+
+  it.each([
+    ['a,b@example.com'],
+    ['a;b@example.com'],
+    ['"a"@example.com'],
+    ['a<b@example.com'],
+    ['a>b@example.com'],
+    ['a:b@example.com'],
+    ['a(b)@example.com'],
+    ['a[b]@example.com'],
+    ['a\\b@example.com'],
+  ])(
+    'returns 422 for %s, which a mail header would read as more than an address',
+    async (email) => {
+      const response = await post({ name: 'Valid Name', email, password: PASSWORD });
+
+      expect(response.status).toBe(422);
+      expect(await db.user.count()).toBe(0);
+      expect(sentMail()).toEqual([]);
+    }
+  );
 
   it('accepts a matching invitation token instead of the invite code, and applies the membership', async () => {
     const scenario = await seedProject();

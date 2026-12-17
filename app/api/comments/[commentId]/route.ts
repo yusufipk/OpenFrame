@@ -3,14 +3,12 @@ import { checkVideoAccess } from '@/lib/content-access';
 import { notifyLiveReviewComments } from '@/lib/live-review/notify';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
-import { DeleteObjectCommand } from '@aws-sdk/client-s3';
+import { deleteMediaFilesBestEffort } from '@/lib/r2-cleanup';
 import { rateLimit } from '@/lib/rate-limit';
 import { validateShareLinkAccess } from '@/lib/share-links';
 import { getShareSessionFromRequest } from '@/lib/share-session';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { getGuestIdentityFromRequest } from '@/lib/guest-identity';
-import { runWithConcurrency } from '@/lib/async-pool';
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { parseCommentImageUrls } from '@/lib/comment-images';
 import { isFreshAttachment } from '@/lib/upload-freshness';
@@ -22,7 +20,12 @@ import {
 } from '@/lib/storage-quota';
 import { logError } from '@/lib/logger';
 
-const CLEANUP_DELETE_CONCURRENCY = 5;
+// The same ceiling the create route applies. Without it an author could grow a
+// comment without bound after posting it, and every reader of the thread paid.
+const MAX_COMMENT_CONTENT_LENGTH = 10_000;
+
+// Columns the read routes never select, kept out of the edit response as well.
+const PRIVATE_COMMENT_FIELDS = new Set(['guestIdentityId', 'guestEmail']);
 
 type RouteParams = { params: Promise<{ commentId: string }> };
 
@@ -173,27 +176,23 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
     const canEditOwnContent = isAuthor || isGuestAuthor;
     const canResolveComment = access.canEdit;
 
-    if (!userId && !isGuestAuthor) {
-      const shareSession = getShareSessionFromRequest(request, comment.version.video.id);
-      const shareAccess = shareSession
-        ? await validateShareLinkAccess({
-            token: shareSession.token,
-            projectId: project.id,
-            videoId: comment.version.video.id,
-            requiredPermission: 'COMMENT',
-            passwordVerified: shareSession.passwordVerified,
-          })
-        : {
-            hasAccess: false,
-            canComment: false,
-            canDownload: false,
-            allowGuests: false,
-            requiresPassword: false,
-          };
+    // Every signed-out caller, the comment's own author included: a guest who
+    // wrote a comment loses the right to rewrite it when the owner stops taking
+    // guest comments, the same as they lose the right to post a new one.
+    if (!userId) {
       const hasGuestAccess =
-        project.visibility === 'PUBLIC' || (shareAccess.canComment && shareAccess.allowGuests);
+        access.hasAccess || (!!currentLinkAccess?.canComment && currentLinkAccess.allowGuests);
       if (!hasGuestAccess) {
         return apiErrors.forbidden('Access denied');
+      }
+    }
+
+    if (content !== undefined && content !== null) {
+      if (typeof content !== 'string') {
+        return apiErrors.badRequest('Comment content must be text');
+      }
+      if (content.length > MAX_COMMENT_CONTENT_LENGTH) {
+        return apiErrors.badRequest('Comment content must be 10,000 characters or fewer');
       }
     }
 
@@ -243,8 +242,17 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
           return apiErrors.badRequest('Image is already attached to another comment');
         }
 
+        // Only a file this caller uploaded for this video can be added.
+        const attachmentClaim = {
+          videoId: comment.version.video.id,
+          userId,
+          guestIdentityId,
+        };
         const checks = await Promise.all(
-          addedUrls.map(async (url) => ({ url, ...(await isFreshAttachment(url, 'image')) }))
+          addedUrls.map(async (url) => ({
+            url,
+            ...(await isFreshAttachment(url, 'image', attachmentClaim)),
+          }))
         );
         if (checks.some((check) => !check.isFresh)) {
           return apiErrors.badRequest('Image upload expired. Please upload again.');
@@ -392,7 +400,7 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
     });
 
     const updatedCommentData = Object.fromEntries(
-      Object.entries(updatedComment).filter(([key]) => key !== 'guestIdentityId')
+      Object.entries(updatedComment).filter(([key]) => !PRIVATE_COMMENT_FIELDS.has(key))
     );
     await notifyLiveReviewComments(comment.versionId);
     const response = successResponse({
@@ -407,7 +415,7 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
             !!reply.guestIdentityId &&
             reply.guestIdentityId === guestIdentityId;
         const replyData = Object.fromEntries(
-          Object.entries(reply).filter(([key]) => key !== 'guestIdentityId')
+          Object.entries(reply).filter(([key]) => !PRIVATE_COMMENT_FIELDS.has(key))
         );
         return {
           ...replyData,
@@ -530,40 +538,10 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
 
     await db.comment.delete({ where: { id: commentId } });
 
-    // Clean up media files from R2 (best-effort, don't block on failure)
-    const AUDIO_PREFIX = '/api/upload/audio/';
-    const IMAGE_PREFIX = '/api/upload/image/';
-    const mediaKeys = [
-      ...new Set(
-        mediaUrls
-          .map((url) => {
-            // Extract filename using string parsing (safe against ReDoS)
-            if (url.includes(AUDIO_PREFIX)) {
-              const filename = url.slice(url.indexOf(AUDIO_PREFIX) + AUDIO_PREFIX.length);
-              return filename ? `voice/${filename}` : null;
-            }
-            if (url.includes(IMAGE_PREFIX)) {
-              const filename = url.slice(url.indexOf(IMAGE_PREFIX) + IMAGE_PREFIX.length);
-              return filename ? `images/${filename}` : null;
-            }
-            return null;
-          })
-          .filter((key): key is string => Boolean(key))
-      ),
-    ];
-
-    await runWithConcurrency(mediaKeys, CLEANUP_DELETE_CONCURRENCY, async (key) => {
-      try {
-        await r2Client.send(
-          new DeleteObjectCommand({
-            Bucket: R2_BUCKET_NAME,
-            Key: key,
-          })
-        );
-      } catch (err) {
-        logError(`Failed to delete media from R2 (key: ${key}):`, err);
-      }
-    });
+    // Best-effort, and only for files nothing else points at any more. An
+    // attachment also lives on as an asset of the video, and that row keeps the
+    // file until the asset itself is deleted.
+    await deleteMediaFilesBestEffort(mediaUrls);
 
     await notifyLiveReviewComments(comment.versionId);
     const response = successResponse({ message: 'Comment deleted' });

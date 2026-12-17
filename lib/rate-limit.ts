@@ -110,6 +110,8 @@ export const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
   // Email verification
   'verify-email': { windowMs: 15 * 60 * 1000, maxRequests: 20 }, // 20 per 15 min (clicked link)
   'resend-verification': { windowMs: 60 * 60 * 1000, maxRequests: 5 }, // 5 per hour
+  // Per address, whoever asks: bounds the mail one signup form can send to a mailbox.
+  'register-address': { windowMs: 60 * 60 * 1000, maxRequests: 5 },
 
   // Onboarding — one-time action, very strict. Both are keyed by user id, not IP:
   // an office behind one address must not be able to lock its colleagues out of
@@ -119,6 +121,16 @@ export const RATE_LIMIT_CONFIGS: Record<string, RateLimitConfig> = {
 
   // Member management
   'invite-member': { windowMs: 60 * 60 * 1000, maxRequests: 30 }, // 30 per hour
+  // Invitation mails one address can be sent, whoever invites it.
+  'invite-mail': { windowMs: 60 * 60 * 1000, maxRequests: 5 },
+  // Per account: codes sent to a Telegram chat, and guesses at one.
+  'telegram-code': { windowMs: 60 * 60 * 1000, maxRequests: 5 },
+  // Live review: taking a new seat in a room, and returning to one already held.
+  'live-join': { windowMs: 60 * 1000, maxRequests: 12 },
+  'live-rejoin': { windowMs: 60 * 1000, maxRequests: 60 },
+  // Reads that call Stripe on every request.
+  'billing-read': { windowMs: 60 * 1000, maxRequests: 30 },
+  'telegram-verify': { windowMs: 15 * 60 * 1000, maxRequests: 15 },
   // Unauthenticated invitation preview (accept landing + invited sign-up). Two buckets,
   // as with share-unlock: a generous per-IP one that bounds token enumeration, and a
   // tight per-IP+token one that stops repeated probing of a single invitation.

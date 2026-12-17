@@ -29,6 +29,7 @@ import {
   UPLOAD_RESERVATION_PURPOSES,
 } from '@/lib/storage-quota';
 import { parseDeclaredUploadSize } from '@/lib/upload-size';
+import { recordBunnyUpload } from '@/lib/bunny-upload-size';
 
 type RouteParams = { params: Promise<{ videoId: string }> };
 
@@ -106,7 +107,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       declaredSize.sizeBytes,
       UPLOAD_RESERVATION_PURPOSES.BUNNY,
       context.viewerUserId ? BUNNY_RESERVATION_TTL_MS : GUEST_BUNNY_RESERVATION_TTL_MS,
-      context.viewerUserId ?? null
+      context.viewerUserId ?? null,
+      { outsider: !context.canManageAssets }
     );
     if ('error' in reserveResult) return reserveResult.error;
     const { reservationId } = reserveResult;
@@ -152,6 +154,21 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         UPLOAD_RESERVATION_PURPOSES.BUNNY
       );
       return apiErrors.internalError('Upload provider did not return a valid video identifier');
+    }
+
+    const recorded = await recordBunnyUpload({
+      videoId: bunnyVideoId,
+      billedUserId,
+      declaredSizeBytes: declaredSize.sizeBytes,
+      reservationId,
+    });
+    if (!recorded) {
+      await releaseStorageReservation(
+        reservationId,
+        billedUserId,
+        UPLOAD_RESERVATION_PURPOSES.BUNNY
+      );
+      return apiErrors.internalError('Failed to initialize asset upload');
     }
 
     const expirationTime =

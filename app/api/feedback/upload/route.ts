@@ -12,6 +12,7 @@ import {
 import { rateLimit } from '@/lib/rate-limit';
 import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
 import { logError } from '@/lib/logger';
+import { recordMediaUpload } from '@/lib/media-uploads';
 
 const MAX_FILE_SIZE = 10 * 1024 * 1024; // 10MB
 const MAX_MULTIPART_BODY_SIZE = MAX_FILE_SIZE + 512 * 1024; // file + multipart overhead
@@ -77,7 +78,20 @@ export async function POST(request: NextRequest) {
       })
     );
 
-    return successResponse({ url: `/api/upload/image/${filename}` }, 201);
+    const url = `/api/upload/image/${filename}`;
+    // Tied to the account, so a feedback entry can only carry screenshots its
+    // author uploaded here.
+    await recordMediaUpload({
+      url,
+      kind: 'image',
+      purpose: 'feedback',
+      videoId: null,
+      userId: session.user.id,
+      guestIdentityId: null,
+      sizeBytes: BigInt(buffer.length),
+    });
+
+    return successResponse({ url }, 201);
   } catch (error) {
     logError('Error uploading feedback screenshot:', error);
     return apiErrors.internalError('Failed to upload screenshot');

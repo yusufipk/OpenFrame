@@ -310,6 +310,48 @@ export async function getUserBunnyStorageBytes(userId: string): Promise<number> 
   }
 }
 
+/**
+ * Declared bytes that Bunny holds nothing for, on assets this account is billed
+ * for but did not upload itself.
+ *
+ * An asset row is charged at its declared size until Bunny reports more, and a
+ * row can be attached without the file ever being sent. This is the amount such
+ * rows are charging beyond what exists, which the quota counts against the share
+ * uploaders without manage rights may have pending. Zero when Bunny's figures
+ * are unavailable, so an outage there does not shut guests out.
+ */
+export async function getUserUnbackedOutsiderBunnyBytes(userId: string): Promise<bigint> {
+  try {
+    const [bunnyStats, assets] = await Promise.all([
+      getCachedBunnyStorageStats(),
+      db.videoAsset.findMany({
+        where: {
+          provider: 'BUNNY',
+          providerVideoId: { not: null },
+          billedUserId: userId,
+          OR: [{ uploadedByUserId: null }, { uploadedByUserId: { not: userId } }],
+        },
+        select: { providerVideoId: true, sizeBytes: true },
+      }),
+    ]);
+    if (bunnyStats.totalBytes < 0) return BigInt(0);
+
+    const seenVideoIds = new Set<string>();
+    let total = BigInt(0);
+    for (const asset of assets) {
+      const videoId = asset.providerVideoId!;
+      if (seenVideoIds.has(videoId)) continue;
+      seenVideoIds.add(videoId);
+      const reported = BigInt(Math.max(0, Math.floor(bunnyStats.byVideoId[videoId] || 0)));
+      if (asset.sizeBytes > reported) total += asset.sizeBytes - reported;
+    }
+    return total;
+  } catch (err) {
+    logError('Failed to calculate unbacked Bunny asset storage for user:', err);
+    return BigInt(0);
+  }
+}
+
 export const getCachedUserBunnyStorage = unstable_cache(
   async () => {
     const perUserStorage: Record<string, number> = {};

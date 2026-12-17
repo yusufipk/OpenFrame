@@ -78,6 +78,47 @@ describe('POST /api/settings/password', () => {
     expect(await credentials(other.id)).toEqual({ password: other.password, sessionVersion: 0 });
   });
 
+  // A password change is how an account is taken back from somebody who got
+  // in, and a token they minted would otherwise keep working without it.
+  it('removes the account API tokens along with its sessions, and nobody else tokens', async () => {
+    const user = await createUser({ password: currentPassword });
+    const other = await createUser({ password: currentPassword });
+    const token = (userId: string, n: number) => ({
+      userId,
+      name: `token ${n}`,
+      tokenHash: `hash-${userId}-${n}`,
+      prefix: 'of_pat_abcd',
+      scopes: ['read'],
+    });
+    await db.apiToken.createMany({
+      data: [token(user.id, 1), token(user.id, 2), token(other.id, 1)],
+    });
+    signedInAs(user);
+
+    expect((await change()).status).toBe(200);
+
+    expect(await db.apiToken.count({ where: { userId: user.id } })).toBe(0);
+    expect(await db.apiToken.count({ where: { userId: other.id } })).toBe(1);
+  });
+
+  it('keeps the tokens when the change is refused', async () => {
+    const user = await createUser({ password: currentPassword });
+    await db.apiToken.create({
+      data: {
+        userId: user.id,
+        name: 'ci',
+        tokenHash: 'hash-ci',
+        prefix: 'of_pat_abcd',
+        scopes: [],
+      },
+    });
+    signedInAs(user);
+
+    expect((await change({ currentPassword: 'wrong', newPassword })).status).toBe(403);
+
+    expect(await db.apiToken.count()).toBe(1);
+  });
+
   it('accepts only one of two changes using the same password', async () => {
     const user = await createUser({ password: currentPassword });
     signedInAs(user);

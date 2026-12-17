@@ -101,7 +101,6 @@ describe('buildContentSecurityPolicy', () => {
       'blob:',
       'https://img.youtube.com',
       'https://i.ytimg.com',
-      'https://images.unsplash.com',
       'https://vz-thumbnail.b-cdn.net',
     ]);
     expect(csp['connect-src'].filter((src) => src.includes('b-cdn.net'))).toEqual([]);

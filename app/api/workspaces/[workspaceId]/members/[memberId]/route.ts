@@ -7,6 +7,11 @@ import { rateLimit } from '@/lib/rate-limit';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { logError } from '@/lib/logger';
 import { checkEditorAddition, editorLimitResponse } from '@/lib/editor-limit';
+import {
+  cancelIssuedInvitations,
+  downgradeScopedGrants,
+  revokeScopedGrants,
+} from '@/lib/member-revocation';
 
 type RouteParams = { params: Promise<{ workspaceId: string; memberId: string }> };
 
@@ -70,12 +75,25 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       if (!allowed.ok) return editorLimitResponse(allowed);
     }
 
-    const updatedMember = await db.workspaceMember.update({
-      where: { id: member.id },
-      data: { role: role as WorkspaceMemberRole },
-      include: {
-        user: { select: { id: true, name: true, image: true } },
-      },
+    const updatedMember = await db.$transaction(async (tx) => {
+      const updated = await tx.workspaceMember.update({
+        where: { id: member.id },
+        data: { role: role as WorkspaceMemberRole },
+        include: {
+          user: { select: { id: true, name: true, image: true } },
+        },
+      });
+      // A demotion has to reach the narrower rows too, or the person keeps
+      // editing through a folder grant and inviting through links already sent.
+      if (role === WorkspaceMemberRole.COMMENTATOR && member.userId !== workspace.ownerId) {
+        await downgradeScopedGrants(tx, member.userId, { workspaceId });
+        await tx.projectMember.updateMany({
+          where: { userId: member.userId, role: 'ADMIN', project: { workspaceId } },
+          data: { role: 'COMMENTATOR' },
+        });
+        await cancelIssuedInvitations(tx, member.userId, { workspaceId });
+      }
+      return updated;
     });
 
     const response = successResponse(updatedMember);
@@ -150,6 +168,11 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
           ownerId: workspace.ownerId,
         },
       });
+
+      if (memberToRemove.userId !== workspace.ownerId) {
+        await revokeScopedGrants(tx, memberToRemove.userId, { workspaceId });
+        await cancelIssuedInvitations(tx, memberToRemove.userId, { workspaceId });
+      }
 
       await tx.workspaceMember.delete({ where: { id: memberToRemove.id } });
     });

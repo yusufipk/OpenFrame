@@ -15,6 +15,11 @@ import {
   withSignedThumbnail,
 } from '@/lib/bunny-cdn-token';
 import { readBunnyUploadGrant } from '@/lib/bunny-upload-token';
+import {
+  BUNNY_UPLOAD_REJECTED_MESSAGE,
+  billableBunnySize,
+  checkBunnyUpload,
+} from '@/lib/bunny-upload-size';
 import { finalizeR2VideoUpload } from '@/lib/r2-video-finalize';
 import { UPLOAD_RESERVATION_PURPOSES } from '@/lib/storage-quota';
 import { logError } from '@/lib/logger';
@@ -146,7 +151,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    const thumbnailUrlError = validateOptionalUrlOrAppPath(thumbnailUrl, 'Thumbnail URL');
+    // An R2 upload sends back the thumbnail path its session handed out, and the
+    // row is written from the session, not from this value. For every other
+    // provider the value is stored, so it has to be an outside URL.
+    const thumbnailUrlError = validateOptionalUrlOrAppPath(thumbnailUrl, 'Thumbnail URL', {
+      allowUploadPaths: normalizedProviderIdEarly === 'r2',
+    });
     if (thumbnailUrlError) {
       return apiErrors.badRequest(thumbnailUrlError);
     }
@@ -213,7 +223,11 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       // measured against a total that ignored the one before it.
       if (grant.targetVideoId && grant.targetVideoId !== videoId)
         return apiErrors.forbidden('Upload belongs to another video');
-      versionSizeBytes = grant.declaredSizeBytes ?? BigInt(0);
+      const sizeCheck = await checkBunnyUpload(normalizedProviderVideoId);
+      if (sizeCheck.verdict === 'rejected') {
+        return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+      }
+      versionSizeBytes = billableBunnySize(grant.declaredSizeBytes, sizeCheck);
       bunnyReservation = grant.reservationId;
     } else if (normalizedProviderId === 'r2') {
       const normalizedObjectKey = typeof objectKey === 'string' ? objectKey.trim() : '';

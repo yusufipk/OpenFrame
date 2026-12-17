@@ -121,29 +121,39 @@ export function validateOptionalUrl(
   return validateUrl(urlString, fieldName);
 }
 
-const SAFE_APP_RELATIVE_PATH =
-  /^\/(?:api\/upload\/(?:image|audio|video)\/[0-9a-f-]{36}\.[a-z0-9]+|placeholder-video-thumbnail\.png)$/i;
+const SAFE_UPLOAD_PROXY_PATH = /^\/api\/upload\/(?:image|audio|video)\/[0-9a-f-]{36}\.[a-z0-9]+$/i;
+const PLACEHOLDER_THUMBNAIL_PATH = '/placeholder-video-thumbnail.png';
 
-export function isSafeAppRelativePath(path: string): boolean {
+export function isSafeAppRelativePath(
+  path: string,
+  options: { allowUploadPaths?: boolean } = {}
+): boolean {
   if (!path.startsWith('/') || path.includes('..')) {
     return false;
   }
 
-  return SAFE_APP_RELATIVE_PATH.test(path);
+  if (path === PLACEHOLDER_THUMBNAIL_PATH) return true;
+  return options.allowUploadPaths === true && SAFE_UPLOAD_PROXY_PATH.test(path);
 }
 
 /**
- * Accepts optional absolute http(s) URLs or safe same-origin app paths (upload proxy, placeholders).
+ * Accepts optional absolute http(s) URLs, or the placeholder image.
+ *
+ * `allowUploadPaths` also lets an upload proxy path through. Pass it only where
+ * the stored value is derived on the server and the client's is discarded: a
+ * path stored as given makes the row a reference to a file the caller may have
+ * no right to, and the routes that serve and delete files go by references.
  */
 export function validateOptionalUrlOrAppPath(
   urlString: string | null | undefined,
-  fieldName: string = 'URL'
+  fieldName: string = 'URL',
+  options: { allowUploadPaths?: boolean } = {}
 ): string | null {
   if (!urlString) {
     return null;
   }
 
-  if (isSafeAppRelativePath(urlString)) {
+  if (isSafeAppRelativePath(urlString, options)) {
     return null;
   }
 

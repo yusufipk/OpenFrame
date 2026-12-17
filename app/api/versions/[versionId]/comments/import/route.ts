@@ -11,8 +11,11 @@ import { logError } from '@/lib/logger';
 import { EDITOR_PLUGIN_VERSIONS } from '@/lib/editor-plugin-versions';
 import { formatTimestamp } from '@/lib/comment-export';
 import { importDedupeKey, parseImportRequest, planMarkerImport } from '@/lib/editor-marker-import';
+import { VERSION_THREAD_FULL_MESSAGE, versionThreadHasRoom } from '@/lib/comment-limits';
 
 type RouteParams = { params: Promise<{ versionId: string }> };
+
+class ThreadFullError extends Error {}
 
 // POST /api/versions/[versionId]/comments/import
 // Body: { fps, markers: [{ startFrame, durationFrames, name, comments }] }
@@ -99,6 +102,13 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       );
       const result = planMarkerImport(parsed, keys, maxSeconds);
       if (result.create.length > 0) {
+        const incomingChars = result.create.reduce(
+          (sum, comment) => sum + (comment.content?.length ?? 0),
+          0
+        );
+        if (!(await versionThreadHasRoom(versionId, result.create.length, incomingChars, tx))) {
+          throw new ThreadFullError();
+        }
         await tx.comment.createMany({
           data: result.create.map((comment) => ({
             versionId,
@@ -156,6 +166,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       'private, no-store'
     );
   } catch (error) {
+    if (error instanceof ThreadFullError) return apiErrors.badRequest(VERSION_THREAD_FULL_MESSAGE);
     logError('Error importing markers:', error);
     return apiErrors.internalError('Failed to add the markers');
   }

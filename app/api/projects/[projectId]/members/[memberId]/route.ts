@@ -2,13 +2,54 @@ import { getSession, withApiToken } from '@/lib/api-tokens';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { checkProjectAccess } from '@/lib/auth';
-import { ProjectMemberRole } from '@prisma/client';
+import { ProjectMemberRole, WorkspaceMemberRole, type Prisma } from '@prisma/client';
 import { rateLimit } from '@/lib/rate-limit';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { logError } from '@/lib/logger';
 import { checkEditorAddition, editorLimitResponse, getWorkspaceOwnerId } from '@/lib/editor-limit';
+import {
+  cancelIssuedInvitations,
+  downgradeScopedGrants,
+  revokeScopedGrants,
+} from '@/lib/member-revocation';
 
 type RouteParams = { params: Promise<{ projectId: string; memberId: string }> };
+
+type ProjectRef = { ownerId: string; workspaceId: string };
+
+async function workspaceRole(
+  tx: Prisma.TransactionClient,
+  project: ProjectRef,
+  userId: string
+): Promise<'OWNER' | WorkspaceMemberRole | null> {
+  const workspace = await tx.workspace.findUnique({
+    where: { id: project.workspaceId },
+    select: { ownerId: true, members: { where: { userId }, select: { role: true }, take: 1 } },
+  });
+  if (!workspace) return null;
+  if (workspace.ownerId === userId) return 'OWNER';
+  return workspace.members[0]?.role ?? null;
+}
+
+/** Whether the person still reaches the project once their project membership is gone. */
+async function keepsWorkspaceAccess(
+  tx: Prisma.TransactionClient,
+  project: ProjectRef,
+  userId: string
+): Promise<boolean> {
+  return project.ownerId === userId || (await workspaceRole(tx, project, userId)) !== null;
+}
+
+/** Whether the person can still manage the project without an admin project membership. */
+async function keepsEditRights(
+  tx: Prisma.TransactionClient,
+  project: ProjectRef,
+  userId: string
+): Promise<boolean> {
+  if (project.ownerId === userId) return true;
+  const role = await workspaceRole(tx, project, userId);
+  return role === 'OWNER' || role === WorkspaceMemberRole.ADMIN;
+}
 
 // PATCH /api/projects/[projectId]/members/[memberId] - Update member role
 async function handlePatch(request: NextRequest, { params }: RouteParams) {
@@ -69,12 +110,22 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    const updatedMember = await db.projectMember.update({
-      where: { id: member.id },
-      data: { role: role as ProjectMemberRole },
-      include: {
-        user: { select: { id: true, name: true, image: true } },
-      },
+    const updatedMember = await db.$transaction(async (tx) => {
+      const updated = await tx.projectMember.update({
+        where: { id: member.id },
+        data: { role: role as ProjectMemberRole },
+        include: {
+          user: { select: { id: true, name: true, image: true } },
+        },
+      });
+      if (
+        role === ProjectMemberRole.COMMENTATOR &&
+        !(await keepsEditRights(tx, project, member.userId))
+      ) {
+        await downgradeScopedGrants(tx, member.userId, { projectId });
+        await cancelIssuedInvitations(tx, member.userId, { projectId });
+      }
+      return updated;
     });
 
     const response = successResponse(updatedMember);
@@ -126,7 +177,17 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
       return apiErrors.forbidden('Access denied');
     }
 
-    await db.projectMember.delete({ where: { id: memberToRemove.id } });
+    await db.$transaction(async (tx) => {
+      // Someone who still reaches the project through the workspace keeps the
+      // grants and invitations that membership entitles them to.
+      if (!(await keepsWorkspaceAccess(tx, project, memberToRemove.userId))) {
+        await revokeScopedGrants(tx, memberToRemove.userId, { projectId });
+      }
+      if (!(await keepsEditRights(tx, project, memberToRemove.userId))) {
+        await cancelIssuedInvitations(tx, memberToRemove.userId, { projectId });
+      }
+      await tx.projectMember.delete({ where: { id: memberToRemove.id } });
+    });
 
     const response = successResponse({ message: 'Member removed' });
     return withCacheControl(response, 'private, no-store');

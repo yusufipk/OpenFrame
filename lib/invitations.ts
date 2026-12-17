@@ -17,6 +17,7 @@ import {
   emailRow,
 } from '@/lib/email-brand';
 import { logError } from '@/lib/logger';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { checkEditorAddition } from '@/lib/editor-limit';
 
 const INVITATION_TTL_DAYS = 7;
@@ -70,6 +71,11 @@ export async function sendInvitationEmail(input: {
     return false;
   }
 
+  // Re-inviting refreshes the invitation every time, but the mailbox behind it
+  // only hears about it a few times an hour. The link stays valid either way.
+  const mailLimit = await checkRateLimit(`invite-mail:${input.to.toLowerCase()}`, 'invite-mail');
+  if (!mailLimit.allowed) return false;
+
   const fromAddress =
     process.env.SMTP_FROM || process.env.EMAIL_FROM || 'OpenFrame <info@open-frame.net>';
   const subject = `[OpenFrame] You were invited to a ${scopeLabel(input.scope)}: ${input.targetName}`;
@@ -84,7 +90,7 @@ export async function sendInvitationEmail(input: {
   try {
     await transporter.sendMail({
       from: fromAddress,
-      to: input.to,
+      to: { name: '', address: input.to },
       subject,
       html,
     });

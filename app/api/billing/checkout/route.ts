@@ -128,6 +128,11 @@ export async function POST(request: NextRequest) {
       mode: 'subscription',
       customer: customerId,
       line_items: [{ price: priceId, quantity: 1 }],
+      // Cards only, wallets included. A subscription paid by a method that
+      // settles days later is active from the first minute, so a debit that
+      // then bounces would have bought that time for nothing. Left unset, the
+      // list is whatever the Stripe dashboard happens to have switched on.
+      payment_method_types: ['card'],
       allow_promotion_codes: true,
       // Company accounts need their legal name and VAT ID on every invoice. Checkout
       // offers an optional "purchasing as a business" form; whatever is entered there is

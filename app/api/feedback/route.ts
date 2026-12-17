@@ -5,6 +5,7 @@ import { db } from '@/lib/db';
 import { apiErrors, successResponse } from '@/lib/api-response';
 import { rateLimit } from '@/lib/rate-limit';
 import { logError } from '@/lib/logger';
+import { findAttachableUpload } from '@/lib/media-uploads';
 
 interface FeedbackPayload {
   type?: string;
@@ -57,7 +58,31 @@ export async function POST(request: NextRequest) {
       return apiErrors.badRequest('You can upload up to 5 screenshots');
     }
 
-    if (screenshotUrls.some((url) => !url.startsWith('/api/upload/image/'))) {
+    if (new Set(screenshotUrls).size !== screenshotUrls.length) {
+      return apiErrors.badRequest('Invalid screenshot URL(s)');
+    }
+    // Each one has to be a file this account sent through the feedback upload a
+    // moment ago. A bare prefix check let an entry name any image in the bucket,
+    // and deleting the entry later deleted that image.
+    const feedbackAuthorId = session.user.id;
+    const screenshotChecks = await Promise.all(
+      screenshotUrls.map((url) =>
+        findAttachableUpload(url, 'image', {
+          purpose: 'feedback',
+          videoId: null,
+          userId: feedbackAuthorId,
+          guestIdentityId: null,
+        })
+      )
+    );
+    if (screenshotChecks.some((upload) => !upload)) {
+      return apiErrors.badRequest('Screenshot upload expired. Please upload again.');
+    }
+    const alreadyUsed = await db.userFeedbackScreenshot.findFirst({
+      where: { url: { in: screenshotUrls } },
+      select: { id: true },
+    });
+    if (alreadyUsed) {
       return apiErrors.badRequest('Invalid screenshot URL(s)');
     }
 

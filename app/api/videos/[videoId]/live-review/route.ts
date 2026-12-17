@@ -3,6 +3,7 @@ import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { apiErrors, errorResponse, successResponse } from '@/lib/api-response';
 import { isTrustedSameOriginRequest } from '@/lib/request-origin';
+import { rateLimit } from '@/lib/rate-limit';
 import { setGuestIdentityCookie } from '@/lib/guest-identity';
 import { resolveLiveViewer } from '@/lib/live-review/access';
 import {
@@ -60,6 +61,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       (typeof body.participantId !== 'string' || body.participantId.length > 128))
   )
     return apiErrors.badRequest();
+  // A join without a participant id takes a new seat, so it gets the tighter
+  // of the two limits; coming back to a seat already held is cheap.
+  const limited = await rateLimit(
+    request,
+    typeof body.participantId === 'string' ? 'live-rejoin' : 'live-join'
+  );
+  if (limited) return limited;
   const viewer = await resolveLiveViewer(
     request,
     videoId,

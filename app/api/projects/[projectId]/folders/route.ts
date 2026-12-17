@@ -115,6 +115,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     const folderId = contentId(body.folderId);
     const videoId = contentId(body.videoId);
     const action = body.action;
+    // Invitations send mail to an address the caller chose, so they are held to
+    // the same hourly ceiling as workspace and project invitations.
+    if (action === 'invite') {
+      const inviteLimited = await rateLimit(request, 'invite-member');
+      if (inviteLimited) return inviteLimited;
+    }
     // An action this map does not know is refused below anyway; asking for
     // `manage` keeps a token from learning anything more than a browser would.
     const requiredScopes = Object.prototype.hasOwnProperty.call(FOLDER_ACTION_SCOPES, action)

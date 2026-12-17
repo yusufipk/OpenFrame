@@ -39,6 +39,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   OAuthCallbackError: 'OAuth sign-in failed. Please try again.',
   OAuthEmailNotVerified:
     'Your OAuth account email is not verified. Please verify it with your provider and try again.',
+  AlreadySignedIn: 'You are already signed in. Sign out before using another sign-in method.',
+  SessionExpired: 'Your session has expired. Please sign in again.',
   InvalidVerificationToken: 'The verification link is invalid or has expired.',
   VerificationFailed: 'Email verification failed. Please try again.',
   // Mostly a browser that did not send back the sign-in cookie on the way back

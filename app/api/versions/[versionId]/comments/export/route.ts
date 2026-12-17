@@ -25,6 +25,7 @@ import { EDITOR_PLUGIN_VERSIONS } from '@/lib/editor-plugin-versions';
 
 type RouteParams = { params: Promise<{ versionId: string }> };
 const MAX_EXPORT_COMMENTS = 5000;
+const MAX_PDF_EXPORT_CHARS = 400_000;
 
 // GET /api/versions/[versionId]/comments/export?format=csv|pdf&includeResolved=true|false
 // format=markers&fps=... returns JSON markers for the editor plugins.
@@ -241,6 +242,13 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       });
 
       return withCacheControl(response, 'private, no-store');
+    }
+
+    // Laying text out for a PDF measures it word by word on the request thread,
+    // so the amount of text is bounded where CSV, which is a plain join, is not.
+    const pdfChars = records.reduce((sum, record) => sum + (record.content?.length ?? 0), 0);
+    if (pdfChars > MAX_PDF_EXPORT_CHARS) {
+      return apiErrors.badRequest('These comments are too long for a PDF. Export them as CSV.');
     }
 
     const pdfBytes = await buildCommentsPdf(rows, versionMeta);

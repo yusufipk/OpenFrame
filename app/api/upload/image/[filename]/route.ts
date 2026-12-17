@@ -64,8 +64,17 @@ async function handleGet(
         take: 2,
         select: { video: { select: videoSelect } },
       }),
+      // Only the providers whose rows are written from an upload session can own
+      // a file here. A thumbnail on any other kind of version is a value its
+      // author typed in, and counting it let one account name another account's
+      // image and so lock everyone out of it, the owner included.
       db.videoVersion.findMany({
-        where: { OR: [{ thumbnailUrl: imageUrl }, { originalUrl: imageUrl }] },
+        where: {
+          OR: [
+            { thumbnailUrl: imageUrl, providerId: { in: ['r2', 'r2-image'] } },
+            { originalUrl: imageUrl, providerId: 'r2-image' },
+          ],
+        },
         take: 2,
         select: { video: { select: videoSelect } },
       }),

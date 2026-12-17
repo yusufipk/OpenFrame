@@ -2,6 +2,10 @@ import type { LiveViewer } from './access';
 import { db } from '@/lib/db';
 import { LIVE_MAX_PARTICIPANTS } from './protocol';
 
+const LIVE_JOIN_GRACE_MS = 10_000;
+// One person on a laptop and a phone is normal; one identity filling the room is not.
+const LIVE_MAX_SEATS_PER_VIEWER = 3;
+
 export class LiveRoomError extends Error {
   constructor(
     public readonly status: number,
@@ -79,10 +83,31 @@ export async function joinLiveRoom(
       });
       return { sessionId: room.id, participantId: participant.id };
     }
-    const activeCount = await tx.liveReviewParticipant.count({
-      where: { sessionId: room.id, lastSeenAt: { gt: new Date(Date.now() - 30_000) } },
-    });
+    // A seat is held by someone whose socket has connected, or for a few seconds
+    // by someone who has just been handed a ticket. Counting every join for the
+    // full window let requests that never opened a socket fill the room.
+    const now = Date.now();
+    const seated = {
+      sessionId: room.id,
+      lastSeenAt: { gt: new Date(now - 30_000) },
+      OR: [
+        { tickets: { some: { usedAt: { not: null } } } },
+        { createdAt: { gt: new Date(now - LIVE_JOIN_GRACE_MS) } },
+      ],
+    };
+    const [activeCount, ownCount] = await Promise.all([
+      tx.liveReviewParticipant.count({ where: seated }),
+      tx.liveReviewParticipant.count({
+        where: {
+          ...seated,
+          userId: viewer.userId,
+          guestIdentityId: viewer.guestIdentityId,
+        },
+      }),
+    ]);
     if (activeCount >= LIVE_MAX_PARTICIPANTS) throw new LiveRoomError(409, 'Live review is full');
+    if (ownCount >= LIVE_MAX_SEATS_PER_VIEWER)
+      throw new LiveRoomError(409, 'Live review is already open in other tabs');
     const participant = await tx.liveReviewParticipant.create({
       data: {
         sessionId: room.id,

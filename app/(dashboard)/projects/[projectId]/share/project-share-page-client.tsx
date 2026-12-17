@@ -128,7 +128,10 @@ export default function ProjectSharePageClient({ projectId }: ProjectSharePagePr
       case 'INVITE':
         return { title: 'Invite Only', description: 'Only people you invite can access' };
       default:
-        return { title: 'Private', description: 'Only you can access this project' };
+        return {
+          title: 'Private',
+          description: 'Only workspace members and project members can access',
+        };
     }
   };
 
@@ -332,7 +335,8 @@ export default function ProjectSharePageClient({ projectId }: ProjectSharePagePr
                   </div>
                   <h3 className="font-medium mb-1">This project is private</h3>
                   <p className="text-sm text-muted-foreground mb-4">
-                    Only you can access this project. Change visibility to share with others.
+                    Only workspace members and project members can access it. Change visibility to
+                    share with others.
                   </p>
                   <Button asChild variant="outline">
                     <Link href={`/projects/${projectId}/settings`}>Change Visibility</Link>

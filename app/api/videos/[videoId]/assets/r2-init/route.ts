@@ -107,7 +107,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       sizeBytes + THUMBNAIL_RESERVE_BYTES,
       UPLOAD_RESERVATION_PURPOSES.R2_VIDEO,
       VIDEO_RESERVATION_TTL_MS,
-      context.viewerUserId ?? null
+      context.viewerUserId ?? null,
+      { outsider: !context.canManageAssets }
     );
     if ('error' in reserveResult) return reserveResult.error;
 
