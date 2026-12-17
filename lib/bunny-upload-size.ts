@@ -107,17 +107,22 @@ async function removeRejectedUpload(upload: {
     });
   }
   // A row attached before the file could be measured points at a video that is
-  // being removed, so it stops counting towards anybody's storage.
-  await db.$transaction([
-    db.videoVersion.updateMany({
-      where: { providerId: 'bunny', videoId: upload.videoId },
-      data: { sizeBytes: BigInt(0) },
-    }),
-    db.videoAsset.updateMany({
-      where: { provider: 'BUNNY', providerVideoId: upload.videoId },
-      data: { sizeBytes: BigInt(0) },
-    }),
-  ]);
+  // being removed, so it stops counting towards anybody's storage. The removal
+  // below goes ahead whether or not this could be written.
+  try {
+    await db.$transaction([
+      db.videoVersion.updateMany({
+        where: { providerId: 'bunny', videoId: upload.videoId },
+        data: { sizeBytes: BigInt(0) },
+      }),
+      db.videoAsset.updateMany({
+        where: { provider: 'BUNNY', providerVideoId: upload.videoId },
+        data: { sizeBytes: BigInt(0) },
+      }),
+    ]);
+  } catch (error) {
+    logError('Failed to clear the size of rows on a rejected Bunny upload', error);
+  }
   const cleanup = await cleanupBunnyStreamVideosBestEffort(
     [{ providerId: 'bunny', videoId: upload.videoId }],
     AbortSignal.timeout(REMOVAL_TIMEOUT_MS)

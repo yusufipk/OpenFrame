@@ -513,6 +513,57 @@ describe('taking a folder or video grant away', () => {
     expect(await statuses({ waiting: admin.waiting })).toEqual({ waiting: 'CANCELED' });
   });
 
+  // A restricted folder or video admits only the people named on it, so a grant
+  // on the folder above never reached it and taking that grant away changes
+  // nothing there.
+  it('leaves a restricted folder or video below alone', async () => {
+    const f = await fixture();
+    const admin = await folderAdmin(f);
+    const restricted = await db.projectFolder.create({
+      data: {
+        projectId: f.project.id,
+        name: 'Restricted',
+        parentId: f.folder.id,
+        accessMode: 'RESTRICTED',
+      },
+    });
+    const restrictedClip = await db.video.create({
+      data: {
+        projectId: f.project.id,
+        title: 'Restricted clip',
+        folderId: f.folder.id,
+        accessMode: 'RESTRICTED',
+      },
+    });
+    const waitingOn = (target: { folderId?: string; videoId?: string }) =>
+      createInvitation({
+        invitedById: f.owner.id,
+        email: f.member.email!,
+        scope: target.videoId ? 'VIDEO' : 'FOLDER',
+        projectId: f.project.id,
+        role: 'ADMIN',
+        ...target,
+      });
+    const apart = {
+      onRestrictedFolder: await waitingOn({ folderId: restricted.id }),
+      onRestrictedClip: await waitingOn({ videoId: restrictedClip.id }),
+    };
+    signedInAs(f.owner);
+
+    const response = await revoke(f, { folderId: f.folder.id, memberId: admin.grantRow.id });
+
+    expect(response.status).toBe(200);
+    expect(await statuses(admin.sent)).toEqual({
+      onFolder: 'CANCELED',
+      below: 'CANCELED',
+      onClip: 'CANCELED',
+    });
+    expect(await statuses(apart)).toEqual({
+      onRestrictedFolder: 'PENDING',
+      onRestrictedClip: 'PENDING',
+    });
+  });
+
   it('leaves the invitations of someone who still manages the project', async () => {
     const f = await fixture();
     const admin = await folderAdmin(f);

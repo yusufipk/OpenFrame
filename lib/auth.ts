@@ -25,25 +25,26 @@ export const DUMMY_PASSWORD_HASH = '$2b$12$h.iSsBkW04whrZGUoVNVnuz4fKaUnfbdwjudg
 const SESSION_COOKIE_NAME = 'authjs.session-token';
 
 /**
- * Whether a Cookie header carries anything Auth.js could read as a session.
+ * The names in a Cookie header that Auth.js could read a session from.
  *
  * Auth.js parses the raw header itself, and joins every non-empty cookie whose
  * name starts with its session cookie name, with or without the `__Secure-`
  * prefix. Its parser and the framework's do not agree on a header written to
  * confuse them: for a name sent twice one keeps the first value and the other
- * the last, and only one of them trims a tab in front of a name. So the header
- * is not parsed here. Any mention of the name counts, which can only err towards
- * treating a browser as signed in.
+ * the last, and only one of them trims a tab in front of a name. So the cookies
+ * are not read through the framework here. A name is taken the way Auth.js takes
+ * it, from in front of the first `=` of a `;`-separated piece with the blanks
+ * around it dropped, and every such name counts whatever its value is and
+ * however often it is sent. That can only err towards treating a browser as
+ * signed in. Values are not looked at, so a link cannot plant the name in
+ * another cookie and make a signed-out browser look signed in.
  */
-export function mentionsSessionCookie(cookieHeader: string): boolean {
-  return cookieHeader.toLowerCase().includes(SESSION_COOKIE_NAME);
-}
-
-/** The session cookie names in a Cookie header, for expiring them. */
 export function sessionCookieNames(cookieHeader: string): string[] {
   const names = new Set<string>();
-  for (const pair of cookieHeader.split(';')) {
-    const name = pair.split('=', 1)[0].trim();
+  for (const piece of cookieHeader.split(';')) {
+    const equals = piece.indexOf('=');
+    if (equals === -1) continue;
+    const name = piece.slice(0, equals).trim();
     if (
       name.startsWith(SESSION_COOKIE_NAME) ||
       name.startsWith(`__Secure-${SESSION_COOKIE_NAME}`)
@@ -52,6 +53,11 @@ export function sessionCookieNames(cookieHeader: string): string[] {
     }
   }
   return [...names];
+}
+
+/** Whether a Cookie header carries anything Auth.js could read as a session. */
+export function mentionsSessionCookie(cookieHeader: string): boolean {
+  return sessionCookieNames(cookieHeader).length > 0;
 }
 
 /**
@@ -69,11 +75,9 @@ export async function readSessionCookieState(
   } catch {
     return null;
   }
-  if (!mentionsSessionCookie(cookieHeader)) return { state: 'none', names: [] };
-  return {
-    state: (await isLive()) ? 'live' : 'stale',
-    names: sessionCookieNames(cookieHeader),
-  };
+  const names = sessionCookieNames(cookieHeader);
+  if (names.length === 0) return { state: 'none', names };
+  return { state: (await isLive()) ? 'live' : 'stale', names };
 }
 
 export async function clearSessionCookies(names: string[]): Promise<void> {

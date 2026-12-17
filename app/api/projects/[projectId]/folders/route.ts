@@ -27,7 +27,7 @@ import {
   sendInvitationEmail,
 } from '@/lib/invitations';
 import { isValidEmailAddress, normalizeEmail } from '@/lib/email-validation';
-import { cancelContentInvitations } from '@/lib/member-revocation';
+import { cancelContentInvitations, contentLostWithFolderGrant } from '@/lib/member-revocation';
 import { logError } from '@/lib/logger';
 import {
   checkEditorAddition,
@@ -252,37 +252,17 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         if (removed) {
           // Invitations outlive the grant that let the person send them, and one
           // waiting for the person would give the grant straight back. Both are
-          // withdrawn wherever the person can no longer manage the content. A
-          // folder or video further down that they hold a grant of their own on,
-          // or that something wider still covers, keeps its invitations.
-          const lost = { folderIds: [] as string[], videoIds: [] as string[] };
-          if (videoId) {
-            lost.videoIds.push(videoId);
-          } else {
-            for (const id of await folderSubtree(tx, projectId, folderId!)) {
-              const remaining = await checkFolderAccess(projectId, id, removed.userId, tx);
-              if (!remaining?.canEdit) lost.folderIds.push(id);
-            }
-            const invited = await tx.video.findMany({
-              where: {
-                projectId,
-                folderId: { in: lost.folderIds },
-                invitations: { some: { status: 'PENDING' } },
-              },
-              select: { id: true },
-            });
-            lost.videoIds.push(...invited.map((video) => video.id));
-          }
-          const stillManaged = new Set<string>();
-          for (const id of lost.videoIds) {
-            const remaining = await checkVideoAccess(id, removed.userId, tx);
-            if (remaining?.canEdit) stillManaged.add(id);
-          }
-          await cancelContentInvitations(tx, removed.userId, {
-            projectId,
-            folderIds: lost.folderIds,
-            videoIds: lost.videoIds.filter((id) => !stillManaged.has(id)),
-          });
+          // withdrawn on the content the grant reached and the person can no
+          // longer manage.
+          const lost = videoId
+            ? {
+                folderIds: [],
+                videoIds: (await checkVideoAccess(videoId, removed.userId, tx))?.canEdit
+                  ? []
+                  : [videoId],
+              }
+            : await contentLostWithFolderGrant(tx, removed.userId, projectId, folderId!);
+          await cancelContentInvitations(tx, removed.userId, { projectId, ...lost });
         }
         return { removed: true };
       }

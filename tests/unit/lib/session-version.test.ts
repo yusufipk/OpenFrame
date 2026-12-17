@@ -1,3 +1,5 @@
+import { createRequire } from 'node:module';
+import path from 'node:path';
 import bcrypt from 'bcryptjs';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -8,9 +10,15 @@ import {
   readSessionCookieState,
   sessionCookieNames,
 } from '@/lib/auth';
-// The parser Auth.js reads the Cookie header with. It is not part of the
-// package's public entry points, so it is reached by path.
-import { parse as parseAsAuthJs } from '../../../node_modules/@auth/core/lib/vendored/cookie.js';
+
+// The parser Auth.js reads the Cookie header with. It is not one of the
+// package's public entry points, so it is reached by path, from the copy of
+// @auth/core that next-auth itself resolves.
+const requireFromHere = createRequire(import.meta.url);
+const requireFromNextAuth = createRequire(requireFromHere.resolve('next-auth'));
+const { parse: parseAsAuthJs } = (await import(
+  path.join(path.dirname(requireFromNextAuth.resolve('@auth/core')), 'lib/vendored/cookie.js')
+)) as { parse: (header: string) => Record<string, string | undefined> };
 
 vi.mock('@/lib/db', () => ({ db: {} }));
 
@@ -105,9 +113,57 @@ describe('recognising a session in the Cookie header', () => {
     ['no cookies', ''],
     ['the other Auth.js cookies', 'authjs.csrf-token=a; authjs.callback-url=b'],
     ['a guest identity', 'openframe_guest_identity=abc; theme=dark'],
+    // A link can put any text into the callback cookie's value. That must not
+    // make a signed-out browser look signed in.
+    [
+      'the name inside another cookie’s value',
+      'authjs.callback-url=https%3A%2F%2Fapp.example%2Fdashboard%3Fauthjs.session-token',
+    ],
+    ['the name after another cookie’s equals sign', 'theme=authjs.session-token=jwt'],
+    ['the name with no equals sign after it', 'theme=dark; authjs.session-token'],
+    ['another application’s cookie', 'xauthjs.session-token=jwt; AUTHJS.SESSION-TOKEN=jwt'],
   ])('does not count %s', (_label, header) => {
     expect(authJsReadsASession(header)).toBe(false);
     expect(mentionsSessionCookie(header)).toBe(false);
+  });
+
+  // Headers built at random from the pieces an attacker would combine. Whenever
+  // the Auth.js parser finds a session in one, the check has to find it too.
+  it('never misses a session the Auth.js parser finds', () => {
+    const pieces = [
+      'authjs.session-token',
+      '__Secure-',
+      '.0',
+      '=',
+      '=',
+      ';',
+      ';',
+      ' ',
+      '\t',
+      '"',
+      'jwt',
+      'theme',
+      '%3D',
+      '%3B',
+      ',',
+    ];
+    let seed = 20261217;
+    const next = () => {
+      seed = (seed * 1103515245 + 12345) % 2147483648;
+      return seed;
+    };
+    let sessions = 0;
+    for (let sample = 0; sample < 50000; sample++) {
+      let header = '';
+      for (let length = 2 + (next() % 12); length > 0; length--) {
+        header += pieces[next() % pieces.length];
+      }
+      if (!authJsReadsASession(header)) continue;
+      sessions++;
+      expect(mentionsSessionCookie(header), JSON.stringify(header)).toBe(true);
+    }
+    // The generator has to produce real sessions for the loop to mean anything.
+    expect(sessions).toBeGreaterThan(500);
   });
 
   it('names every session cookie in the header once, for expiring them', () => {
@@ -157,6 +213,16 @@ describe('reading the session at an OAuth callback', () => {
 
     expect((await readSessionCookieState(stale))?.state).toBe('stale');
     expect(stale).toHaveBeenCalledOnce();
+  });
+
+  // A link can put any text into the callback cookie. A browser that follows one
+  // and signs in is signed out, and has to be treated as such.
+  it('reports no session when the name only appears in another cookie’s value', async () => {
+    request.cookieHeader =
+      '__Secure-authjs.callback-url=https%3A%2F%2Fapp.example%2Fdashboard%3Fauthjs.session-token';
+
+    expect(await readSessionCookieState(stale)).toEqual({ state: 'none', names: [] });
+    expect(stale).not.toHaveBeenCalled();
   });
 
   it('hands back every chunk of a stale session for expiring', async () => {

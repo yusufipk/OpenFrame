@@ -1,4 +1,5 @@
 import { InvitationStatus, ProjectMemberRole, type Prisma } from '@prisma/client';
+import { MAX_FOLDER_DEPTH, visibleFolderWhere, visibleVideoWhere } from '@/lib/content-access';
 
 type Scope = { workspaceId: string } | { projectId: string };
 
@@ -89,10 +90,57 @@ export async function cancelPendingInvitationsFor(
 }
 
 /**
- * The same two withdrawals for one folder (with everything below it) or one
- * video: the invitations a person sent there, and the ones waiting for them.
- * Used when their grant on that folder or video is taken away and nothing wider
- * still lets them manage it.
+ * The folders and videos a folder grant reached that the person can no longer
+ * manage once the grant is gone.
+ *
+ * A grant reaches down through the folders and videos that inherit from the
+ * folder it is on and stops at a restricted one, which admits only the people
+ * named on it. Whatever the person still manages some other way is left out: a
+ * grant of their own further down, or a wider one that still covers the folder.
+ * Worked out in three queries however large the project is, because it runs
+ * inside the transaction that holds the project.
+ */
+export async function contentLostWithFolderGrant(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  projectId: string,
+  folderId: string
+): Promise<{ folderIds: string[]; videoIds: string[] }> {
+  const folders = await tx.projectFolder.findMany({
+    where: { projectId },
+    select: { id: true, parentId: true, accessMode: true },
+  });
+  const covered = new Set([folderId]);
+  for (let depth = 0; depth < MAX_FOLDER_DEPTH; depth++) {
+    for (const folder of folders) {
+      if (folder.parentId && covered.has(folder.parentId) && folder.accessMode !== 'RESTRICTED') {
+        covered.add(folder.id);
+      }
+    }
+  }
+  const stillManaged = await tx.projectFolder.findMany({
+    where: { id: { in: [...covered] }, AND: visibleFolderWhere(userId, true) },
+    select: { id: true },
+  });
+  const kept = new Set(stillManaged.map((folder) => folder.id));
+  const folderIds = [...covered].filter((id) => !kept.has(id));
+  const videos = await tx.video.findMany({
+    where: {
+      projectId,
+      folderId: { in: folderIds },
+      accessMode: 'INHERIT',
+      invitations: { some: { status: InvitationStatus.PENDING } },
+      NOT: visibleVideoWhere(userId, true),
+    },
+    select: { id: true },
+  });
+  return { folderIds, videoIds: videos.map((video) => video.id) };
+}
+
+/**
+ * The same two withdrawals on the folders and videos given: the invitations a
+ * person sent there, and the ones waiting for them. Used when their grant on a
+ * folder or video is taken away, for the content they can no longer manage.
  */
 export async function cancelContentInvitations(
   tx: Prisma.TransactionClient,
