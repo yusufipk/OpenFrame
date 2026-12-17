@@ -108,24 +108,21 @@ describe('live review seats', () => {
     expect(response.status).toBe(409);
   });
 
-  it('gives one viewer three seats at most, and leaves the rest for other people', async () => {
+  it('gives one viewer half the room at most, and leaves the rest for other people', async () => {
     const room = await startRoom();
+    const ownShare = LIVE_MAX_PARTICIPANTS / 2;
     signedInAs(room.member);
     const join = () => call(room.video.id, { action: 'join', versionId: room.version.id });
 
-    const statuses = [
-      (await join()).status,
-      (await join()).status,
-      (await join()).status,
-      (await join()).status,
-    ];
+    const statuses: number[] = [];
+    for (let n = 0; n <= ownShare; n++) statuses.push((await join()).status);
 
-    expect(statuses).toEqual([200, 200, 200, 409]);
+    expect(statuses).toEqual([...Array.from({ length: ownShare }, () => 200), 409]);
     expect(
       await db.liveReviewParticipant.count({
         where: { sessionId: room.sessionId, userId: room.member.id },
       })
-    ).toBe(3);
+    ).toBe(ownShare);
     const another = await createUser();
     await addProjectMember({ projectId: room.project.id, userId: another.id });
     signedInAs(another);

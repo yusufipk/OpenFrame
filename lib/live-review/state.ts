@@ -3,8 +3,9 @@ import { db } from '@/lib/db';
 import { LIVE_MAX_PARTICIPANTS } from './protocol';
 
 const LIVE_JOIN_GRACE_MS = 10_000;
-// One person on a laptop and a phone is normal; one identity filling the room is not.
-const LIVE_MAX_SEATS_PER_VIEWER = 3;
+// Several tabs and devices for one person are normal; one identity filling the
+// room is not, so a single viewer can hold half of it at most.
+const LIVE_MAX_SEATS_PER_VIEWER = Math.floor(LIVE_MAX_PARTICIPANTS / 2);
 
 export class LiveRoomError extends Error {
   constructor(
