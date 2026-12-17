@@ -49,7 +49,9 @@ test('migrated videos stay in their projects and their original media still play
       .poll(() => video.evaluate((element) => (element as HTMLVideoElement).currentTime))
       .toBeGreaterThan(0.3);
     await expect(page.getByText('Existing review comment', { exact: true })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Compare', exact: true })).toBeVisible();
+    await page.getByRole('button', { name: 'More actions' }).click();
+    await expect(page.getByRole('menuitem', { name: 'Compare', exact: true })).toBeVisible();
+    await page.keyboard.press('Escape');
     await page.getByRole('button', { name: /v2 Cut 2/ }).click();
     await page.getByRole('menuitem', { name: /v1 Cut 1/ }).click();
     await expect
@@ -74,7 +76,7 @@ test('a pre-migration share token still opens and plays the same private video',
   page,
 }) => {
   await page.goto('/watch/legacy-video-private?shareToken=legacy-token-private');
-  await expect(page).toHaveURL(/\/watch\/legacy-video-private$/);
+  await expect(page).toHaveURL('/s/legacy-token-private');
   await page.getByPlaceholder('Your name').fill('Legacy reviewer');
   await page.getByRole('button', { name: 'Continue', exact: true }).click();
   const video = page.locator('video').first();

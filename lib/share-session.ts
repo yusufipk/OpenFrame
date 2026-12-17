@@ -87,7 +87,7 @@ export function createPendingShareValue(
 }
 
 export function getShareSessionFromRequest(
-  request: NextRequest,
+  request: { cookies: Pick<NextRequest['cookies'], 'get'> },
   videoId: string
 ): { token: string; passwordVerified: boolean } | null {
   const cookieName = getShareSessionCookieName(videoId);

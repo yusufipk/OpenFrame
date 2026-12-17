@@ -193,7 +193,7 @@ test('owner and guest review one native video through the real room service', as
     const guestPage = await guestContext.newPage();
     const guestMediaRequests = await routeMedia(guestPage);
     await guestPage.goto(`/watch/${seeded.videoId}?shareToken=${link.token}`);
-    await expect(guestPage).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+    await expect(guestPage).toHaveURL(`/s/${link.token}`);
     await guestPage.getByPlaceholder('Your name').fill('Guest Reviewer');
     await guestPage.getByRole('button', { name: 'Continue' }).click();
     await waitForVideo(guestPage);

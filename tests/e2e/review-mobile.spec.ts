@@ -28,7 +28,7 @@ test('a guest on a phone sees the player and the comments on one screen', async 
   });
 
   await page.goto(`/s/${link.token}`);
-  await expect(page).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+  await expect(page).toHaveURL(`/s/${link.token}`);
   await page.getByPlaceholder('Your name').fill('Phone Reviewer');
   await page.getByRole('button', { name: 'Continue' }).click();
 

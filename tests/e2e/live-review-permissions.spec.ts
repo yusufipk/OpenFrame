@@ -162,7 +162,7 @@ test('live room enforces guest permissions and socket command controls', async (
     );
     const guestPage = await guestContext.newPage();
     await guestPage.goto(`/watch/${seeded.videoId}?shareToken=${link.token}`);
-    await expect(guestPage).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+    await expect(guestPage).toHaveURL(`/s/${link.token}`);
     const guestId = await connectRoomSocket(
       guestPage,
       'guest',
@@ -469,7 +469,7 @@ test('last intentional leave ends the room after other participants have left', 
     });
     const guestPage = await guestContext.newPage();
     await guestPage.goto(`/watch/${seeded.videoId}?shareToken=${link.token}`);
-    await expect(guestPage).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+    await expect(guestPage).toHaveURL(`/s/${link.token}`);
     await connectRoomSocket(
       guestPage,
       'guest',
@@ -574,7 +574,7 @@ test('idle guest loses the socket after share access is revoked', async ({
     await connectRoomSocket(page, 'owner', seeded.videoId, seeded.versionId, 'start');
     const guestPage = await guestContext.newPage();
     await guestPage.goto(`/watch/${seeded.videoId}?shareToken=${link.token}`);
-    await expect(guestPage).toHaveURL(new RegExp(`/watch/${seeded.videoId}$`));
+    await expect(guestPage).toHaveURL(`/s/${link.token}`);
     await connectRoomSocket(guestPage, 'idleGuest', seeded.videoId, seeded.versionId, 'join');
     await expect
       .poll(async () => (await latestSnapshot(page, 'owner')).participants.length)

@@ -7,11 +7,14 @@ import { Loader2 } from 'lucide-react';
 interface ShareLinkBootstrapProps {
   videoId: string;
   shareToken: string;
+  children?: React.ReactNode;
 }
 
-export function ShareLinkBootstrap({ videoId, shareToken }: ShareLinkBootstrapProps) {
+export function ShareLinkBootstrap({ videoId, shareToken, children }: ShareLinkBootstrapProps) {
   const router = useRouter();
   const [error, setError] = useState('');
+  const [ready, setReady] = useState(false);
+  const isShortLink = !!children;
 
   useEffect(() => {
     let isCancelled = false;
@@ -27,8 +30,8 @@ export function ShareLinkBootstrap({ videoId, shareToken }: ShareLinkBootstrapPr
         if (isCancelled) return;
 
         if (response.ok) {
-          router.replace(`/watch/${videoId}`);
-          router.refresh();
+          if (isShortLink) setReady(true);
+          else router.replace(`/s/${encodeURIComponent(shareToken)}`);
           return;
         }
 
@@ -53,7 +56,9 @@ export function ShareLinkBootstrap({ videoId, shareToken }: ShareLinkBootstrapPr
     return () => {
       isCancelled = true;
     };
-  }, [router, shareToken, videoId]);
+  }, [isShortLink, router, shareToken, videoId]);
+
+  if (ready) return children;
 
   return (
     <div className="min-h-dvh flex items-center justify-center bg-background px-4 py-6">
