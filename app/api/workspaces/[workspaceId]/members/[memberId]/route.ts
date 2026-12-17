@@ -9,6 +9,7 @@ import { logError } from '@/lib/logger';
 import { checkEditorAddition, editorLimitResponse } from '@/lib/editor-limit';
 import {
   cancelIssuedInvitations,
+  cancelPendingInvitationsFor,
   downgradeScopedGrants,
   revokeScopedGrants,
 } from '@/lib/member-revocation';
@@ -92,6 +93,7 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
           data: { role: 'COMMENTATOR' },
         });
         await cancelIssuedInvitations(tx, member.userId, { workspaceId });
+        await cancelPendingInvitationsFor(tx, member.userId, { workspaceId }, { adminOnly: true });
       }
       return updated;
     });
@@ -172,6 +174,7 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
       if (memberToRemove.userId !== workspace.ownerId) {
         await revokeScopedGrants(tx, memberToRemove.userId, { workspaceId });
         await cancelIssuedInvitations(tx, memberToRemove.userId, { workspaceId });
+        await cancelPendingInvitationsFor(tx, memberToRemove.userId, { workspaceId });
       }
 
       await tx.workspaceMember.delete({ where: { id: memberToRemove.id } });

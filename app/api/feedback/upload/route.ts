@@ -10,7 +10,7 @@ import {
   normalizeImageMime,
 } from '@/lib/image-upload-validation';
 import { rateLimit } from '@/lib/rate-limit';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
+import { deleteR2Object, r2Client, R2_BUCKET_NAME } from '@/lib/r2';
 import { logError } from '@/lib/logger';
 import { recordMediaUpload } from '@/lib/media-uploads';
 
@@ -81,15 +81,21 @@ export async function POST(request: NextRequest) {
     const url = `/api/upload/image/${filename}`;
     // Tied to the account, so a feedback entry can only carry screenshots its
     // author uploaded here.
-    await recordMediaUpload({
-      url,
-      kind: 'image',
-      purpose: 'feedback',
-      videoId: null,
-      userId: session.user.id,
-      guestIdentityId: null,
-      sizeBytes: BigInt(buffer.length),
-    });
+    try {
+      await recordMediaUpload({
+        url,
+        kind: 'image',
+        purpose: 'feedback',
+        videoId: null,
+        userId: session.user.id,
+        guestIdentityId: null,
+        sizeBytes: BigInt(buffer.length),
+      });
+    } catch (recordError) {
+      // Stored with nothing pointing at it, so it is removed again.
+      await deleteR2Object(key).catch(() => undefined);
+      throw recordError;
+    }
 
     return successResponse({ url }, 201);
   } catch (error) {

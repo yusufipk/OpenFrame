@@ -7,6 +7,8 @@ import { validateAnnotationStrokes } from '../lib/validation';
 import { PermissionScheduler, permissionCheckPhase } from '../lib/live-review/permission-scheduler';
 import {
   LIVE_MAX_MESSAGE_BYTES,
+  LIVE_MAX_PARTICIPANTS,
+  LIVE_MAX_SEATS_PER_VIEWER,
   LIVE_MAX_STROKE_POINTS,
   type LiveClientMessage,
   type LiveDrawingDelta,
@@ -23,6 +25,8 @@ type Permission = {
 };
 type SocketData = {
   participantId: string | null;
+  /** The account or guest identity behind the participant, once authenticated. */
+  viewerKey?: string | null;
   sessionId: string | null;
   authenticated: boolean;
   authenticating: boolean;
@@ -287,9 +291,25 @@ async function authSocket(socket: Socket, ticket: string) {
     return;
   }
   const previous = room.sockets.get(participant.id);
-  if (!previous && room.sockets.size >= 10) {
+  if (!previous && room.sockets.size >= LIVE_MAX_PARTICIPANTS) {
     socket.close(1008, 'Room full');
     return;
+  }
+  // The join endpoint counts seats before it hands out a ticket, but a ticket is
+  // not a seat until its socket is here. This is where one viewer is kept from
+  // holding more of the room than their share, however the tickets were collected.
+  const viewerKey = participant.userId
+    ? `user:${participant.userId}`
+    : participant.guestIdentityId
+      ? `guest:${participant.guestIdentityId}`
+      : null;
+  if (!previous && viewerKey) {
+    let held = 0;
+    for (const other of room.sockets.values()) if (other.data.viewerKey === viewerKey) held++;
+    if (held >= LIVE_MAX_SEATS_PER_VIEWER) {
+      socket.close(1008, 'Too many connections');
+      return;
+    }
   }
   cancelEmptyClose(room);
   room.sockets.set(participant.id, socket);
@@ -299,6 +319,7 @@ async function authSocket(socket: Socket, ticket: string) {
     authenticated: true,
     sessionId: claim.sessionId,
     participantId: participant.id,
+    viewerKey,
     authenticating: false,
     lastSeen: Date.now(),
   };

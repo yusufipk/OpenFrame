@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { db } from '@/lib/db';
 import { isBunnyVideoId, signBunnyVideoFileUrl } from '@/lib/bunny-cdn-token';
 import { cleanupBunnyStreamVideosBestEffort } from '@/lib/bunny-stream-cleanup';
@@ -67,6 +68,8 @@ export async function recordBunnyUpload(input: {
   billedUserId: string;
   declaredSizeBytes: bigint;
   reservationId: string | null;
+  /** The uploader cannot manage the video's assets. */
+  outsider?: boolean;
 }): Promise<boolean> {
   try {
     await db.bunnyUpload.create({ data: input });
@@ -175,6 +178,55 @@ export async function checkBunnyUpload(
     }),
   ]);
   return { verdict: 'ok', settledSizeBytes: actualBytes };
+}
+
+/**
+ * Removes a Bunny video whose upload could not be written down. Without a ledger
+ * row nothing would ever compare its size with what was declared.
+ */
+export async function discardUnrecordedBunnyVideo(videoId: string): Promise<void> {
+  const cleanup = await cleanupBunnyStreamVideosBestEffort(
+    [{ providerId: 'bunny', videoId }],
+    AbortSignal.timeout(REMOVAL_TIMEOUT_MS)
+  );
+  if (cleanup.failed > 0) {
+    logError('Failed to remove a Bunny video with no upload record', { videoId });
+  }
+}
+
+/** Thrown inside an attach transaction when the upload turned out to be rejected. */
+export class BunnyUploadRejectedError extends Error {
+  constructor() {
+    super('Bunny upload rejected');
+  }
+}
+
+/**
+ * The last word on an upload's size, read inside the transaction that attaches it.
+ *
+ * `checkBunnyUpload` runs before that transaction, and a webhook can settle or
+ * reject the same upload in between. Its changes to the rows that bill the upload
+ * would then miss the row about to be written. Locking the ledger row makes the
+ * two take turns: whichever goes second sees what the first one did.
+ */
+export async function settleBunnySizeForAttach(
+  tx: Prisma.TransactionClient,
+  videoId: string,
+  sizeBytes: bigint
+): Promise<bigint> {
+  const [upload] = await tx.$queryRaw<
+    Array<{ rejectedAt: Date | null; settledSizeBytes: bigint | null }>
+  >`
+    SELECT "rejectedAt", "settledSizeBytes"
+    FROM bunny_uploads
+    WHERE "videoId" = ${videoId}
+    FOR UPDATE
+  `;
+  if (!upload) return sizeBytes;
+  if (upload.rejectedAt) throw new BunnyUploadRejectedError();
+  return upload.settledSizeBytes !== null && upload.settledSizeBytes < sizeBytes
+    ? upload.settledSizeBytes
+    : sizeBytes;
 }
 
 export const BUNNY_UPLOAD_REJECTED_MESSAGE =

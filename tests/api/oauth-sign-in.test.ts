@@ -55,7 +55,20 @@ describe('decideOAuthSignIn', () => {
     });
 
     expect(await decide()).toBe(true);
-    expect(await decide({ session: 'stale' })).toBe(true);
+    expect(await decide({ session: 'live' })).toBe(true);
+  });
+
+  // Auth.js decodes a cookie that no longer passes the jwt callback and takes
+  // it for the signed-in user, then refuses a provider account that belongs to
+  // somebody else. Sending the browser back first is what gets the cookie
+  // cleared, so the next attempt goes through.
+  it('sends a browser with a stale cookie back before signing a known account in', async () => {
+    const user = await createUser({ email: 'ada@example.com' });
+    await db.account.create({
+      data: { userId: user.id, type: 'oidc', provider: 'google', providerAccountId: 'google-ada' },
+    });
+
+    expect(await decide({ session: 'stale' })).toBe('/login?error=SessionExpired');
   });
 
   // The stale cookie is the one a password change leaves on an intruder's
@@ -143,6 +156,29 @@ describe('a password signup that never verified its address', () => {
 
     const user = await db.user.findUniqueOrThrow({ where: { id: verified.id } });
     expect(await bcrypt.compare('a password', user.password!)).toBe(true);
+    expect(await db.account.count()).toBe(0);
+  });
+
+  // The pending row is read first and written afterwards. If its owner verifies
+  // it in between, the write must not go through: it would take the password
+  // away from a verified account and attach a provider to it.
+  it('leaves an account alone that was verified between the read and the write', async () => {
+    vi.stubEnv('OPENFRAME_REQUIRE_INVITE_CODE', 'false');
+    const owner = await createUser({
+      email: 'ada@example.com',
+      password: 'the owner\u2019s password',
+      emailVerified: new Date(),
+    });
+    const findFirst = vi
+      .spyOn(db.user, 'findFirst')
+      .mockResolvedValueOnce({ id: owner.id } as never);
+
+    expect(await decide()).toBe(true);
+
+    findFirst.mockRestore();
+    const stored = await db.user.findUniqueOrThrow({ where: { id: owner.id } });
+    expect(stored.password).toBe(owner.password);
+    expect(stored.sessionVersion).toBe(owner.sessionVersion);
     expect(await db.account.count()).toBe(0);
   });
 });

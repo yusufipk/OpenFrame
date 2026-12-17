@@ -131,6 +131,7 @@ export async function POST(request: NextRequest) {
       where: { email: normalizedEmail },
       select: {
         id: true,
+        name: true,
         emailVerified: true,
         password: true,
         _count: { select: { accounts: true } },
@@ -148,60 +149,99 @@ export async function POST(request: NextRequest) {
       existingUser.password !== null &&
       existingUser._count.accounts === 0;
 
+    // With mail available the form does not say whether the address is taken.
+    // Its owner is told by mail, and the caller sees the usual answer, rate
+    // limit headers included.
+    const answerForExistingAccount = async () => {
+      await sendAccountExistsEmail(normalizedEmail);
+      const response = successResponse(
+        {
+          message: VERIFICATION_PENDING_MESSAGE,
+          user: { name: name.trim(), email: normalizedEmail },
+          emailVerificationRequired: true,
+        },
+        201
+      );
+      Object.entries(rateLimitHeaders(rateLimit, RATE_LIMIT_CONFIGS.register.maxRequests)).forEach(
+        ([key, value]) => response.headers.set(key, value)
+      );
+      return withCacheControl(response, 'private, no-store');
+    };
+
     if (existingUser && !replacesPendingSignup) {
       if (!emailVerificationRequired) {
         return apiErrors.conflict('An account with this email already exists');
       }
-      // With mail available the form does not say whether the address is taken.
-      // Its owner is told by mail, and the caller sees the usual answer.
-      await sendAccountExistsEmail(normalizedEmail);
-      return withCacheControl(
-        successResponse(
-          {
-            message: VERIFICATION_PENDING_MESSAGE,
-            user: { name: name.trim(), email: normalizedEmail },
-            emailVerificationRequired: true,
-          },
-          201
-        ),
-        'private, no-store'
-      );
+      return answerForExistingAccount();
     }
 
-    const user = replacesPendingSignup
-      ? await db.user.update({
-          where: { id: existingUser.id },
-          data: {
-            name: name.trim(),
-            password: hashedPassword,
-            sessionVersion: { increment: 1 },
-          },
-          select: { id: true, name: true, email: true, createdAt: true },
-        })
-      : await db.user.create({
-          data: {
-            name: name.trim(),
-            email: normalizedEmail,
-            password: hashedPassword,
-            emailVerified: emailVerificationRequired ? null : new Date(),
-          },
-          select: {
-            id: true,
-            name: true,
-            email: true,
-            createdAt: true,
-          },
-        });
+    let user: { id: string; name: string | null; email: string | null; createdAt?: Date };
+    if (replacesPendingSignup) {
+      // Conditional on the row still being the unverified signup that was read:
+      // its owner may have verified it since, and a verified account must never
+      // have its password replaced from this form.
+      const replaced = await db.user.updateMany({
+        where: {
+          id: existingUser.id,
+          emailVerified: null,
+          password: existingUser.password,
+          accounts: { none: {} },
+        },
+        data: {
+          name: name.trim(),
+          password: hashedPassword,
+          sessionVersion: { increment: 1 },
+        },
+      });
+      if (replaced.count !== 1) return answerForExistingAccount();
+      user = { id: existingUser.id, name: name.trim(), email: normalizedEmail };
+    } else {
+      user = await db.user.create({
+        data: {
+          name: name.trim(),
+          email: normalizedEmail,
+          password: hashedPassword,
+          emailVerified: emailVerificationRequired ? null : new Date(),
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          createdAt: true,
+        },
+      });
+    }
 
     if (validatedInvitationToken) {
-      const result = await acceptInvitationTokenForUser({
-        token: validatedInvitationToken,
-        userId: user.id,
-        email: normalizedEmail,
-      });
+      // A refused invitation leaves nothing of this request behind: a row it
+      // created is removed, and a pending signup it replaced gets back the name
+      // and password it had, so the link already mailed for it still works.
+      const undoSignup = async () => {
+        if (replacesPendingSignup) {
+          await db.user.updateMany({
+            where: { id: user.id, emailVerified: null, password: hashedPassword },
+            data: { name: existingUser.name, password: existingUser.password },
+          });
+        } else {
+          await db.user.delete({ where: { id: user.id } });
+        }
+      };
+
+      let result: Awaited<ReturnType<typeof acceptInvitationTokenForUser>>;
+      try {
+        result = await acceptInvitationTokenForUser({
+          token: validatedInvitationToken,
+          userId: user.id,
+          email: normalizedEmail,
+        });
+      } catch (error) {
+        await undoSignup().catch((undoError) =>
+          logError('Failed to undo a signup after its invitation failed:', undoError)
+        );
+        throw error;
+      }
       if (result !== 'accepted') {
-        // Only a row this request created is rolled back.
-        if (!replacesPendingSignup) await db.user.delete({ where: { id: user.id } });
+        await undoSignup();
         if (result === 'editor_limit') {
           return apiErrors.editorLimitReached(
             'This invitation is for an editor, and the inviting account’s plan has no room for another one. Ask the person who invited you to upgrade, or to invite you as a reviewer.',

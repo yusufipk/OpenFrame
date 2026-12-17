@@ -1,6 +1,6 @@
 import bcrypt from 'bcryptjs';
 import { describe, expect, it, vi } from 'vitest';
-import { DUMMY_PASSWORD_HASH, isCurrentSession } from '@/lib/auth';
+import { DUMMY_PASSWORD_HASH, isCurrentSession, isSessionCookie } from '@/lib/auth';
 
 vi.mock('@/lib/db', () => ({ db: {} }));
 
@@ -35,5 +35,38 @@ describe('the placeholder password hash', () => {
     expect(matched).toBe(false);
     // A malformed hash returns in well under a millisecond.
     expect(elapsed).toBeGreaterThan(20);
+  });
+});
+
+// Auth.js joins every non-empty cookie whose name starts with its session cookie
+// name into the session it reads. The check that decides whether a browser is
+// signed out has to count the same cookies, or a name it skips still signs in.
+describe('recognising a session cookie', () => {
+  it.each([
+    'authjs.session-token',
+    'authjs.session-token.0',
+    'authjs.session-token.12',
+    '__Secure-authjs.session-token',
+    '__Secure-authjs.session-token.1',
+    'authjs.session-tokenX',
+    '__Secure-authjs.session-token-old',
+    'authjs.session-token.not-a-number',
+  ])('counts %s', (name) => {
+    expect(isSessionCookie({ name, value: 'jwt' })).toBe(true);
+  });
+
+  it.each([
+    'authjs.csrf-token',
+    'authjs.callback-url',
+    '__Host-authjs.csrf-token',
+    'session-token',
+    'xauthjs.session-token',
+    'openframe_guest_identity',
+  ])('does not count %s', (name) => {
+    expect(isSessionCookie({ name, value: 'jwt' })).toBe(false);
+  });
+
+  it('ignores a cookie with no value, as Auth.js does', () => {
+    expect(isSessionCookie({ name: 'authjs.session-token', value: '' })).toBe(false);
   });
 });

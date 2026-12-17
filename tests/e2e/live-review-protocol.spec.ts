@@ -1,4 +1,6 @@
 import { db } from '@/lib/db';
+import { LIVE_MAX_SEATS_PER_VIEWER } from '@/lib/live-review/protocol';
+import { issueLiveTicket } from '@/lib/live-review/tickets';
 import { test, expect } from './fixtures';
 
 test('drawing deltas, legacy snapshots and resync agree through the real gateway', async ({
@@ -143,4 +145,84 @@ test('drawing deltas, legacy snapshots and resync agree through the real gateway
   expect(result.removedId).toBe('wire-stroke');
   expect(result.cleared.strokes).toEqual([]);
   expect(result.cleared.canvasEpoch).toBe(result.initialCanvasEpoch + 1);
+});
+
+// The join endpoint counts seats before it hands out a ticket. A ticket outlives
+// the few seconds its seat is held for, so the gateway counts again when the
+// socket arrives. The extra seats here are written straight to the database, the
+// way tickets collected over several rounds of joining would be.
+test('the gateway seats one account no more often than its share of the room', async ({
+  page,
+  seed,
+  seededUser,
+}) => {
+  const fixture = await seed.version(seededUser);
+  await db.videoVersion.update({
+    where: { id: fixture.versionId },
+    data: { providerId: 'r2', originalUrl: '/api/upload/video/seats.mp4' },
+  });
+  await page.goto('/dashboard');
+  const opened = await page.evaluate(
+    async ({ videoId, versionId }) => {
+      const response = await fetch(`/api/videos/${videoId}/live-review`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ action: 'start', versionId }),
+      });
+      if (!response.ok) throw new Error(`Room HTTP ${response.status}`);
+      const { data } = await response.json();
+      return {
+        websocketUrl: data.websocketUrl as string,
+        ticket: data.ticket as string,
+        participantId: data.participantId as string,
+      };
+    },
+    { videoId: fixture.videoId, versionId: fixture.versionId }
+  );
+  const first = await db.liveReviewParticipant.findUniqueOrThrow({
+    where: { id: opened.participantId },
+  });
+  const tickets = [opened.ticket];
+  for (let seat = 0; seat < LIVE_MAX_SEATS_PER_VIEWER; seat++) {
+    const extra = await db.liveReviewParticipant.create({
+      data: { sessionId: first.sessionId, userId: first.userId, name: first.name },
+    });
+    tickets.push(await issueLiveTicket(first.sessionId, extra.id));
+  }
+
+  const outcomes = await page.evaluate(
+    async ({ websocketUrl, tickets }) => {
+      const sockets: WebSocket[] = [];
+      const outcomes: string[] = [];
+      for (const ticket of tickets) {
+        const socket = new WebSocket(websocketUrl);
+        sockets.push(socket);
+        outcomes.push(
+          await new Promise<string>((resolve) => {
+            const timer = setTimeout(() => resolve('no answer'), 5000);
+            const settle = (outcome: string) => {
+              clearTimeout(timer);
+              resolve(outcome);
+            };
+            socket.onopen = () => socket.send(JSON.stringify({ type: 'auth', ticket }));
+            socket.onmessage = (event) => {
+              if (JSON.parse(event.data).type === 'snapshot') settle('seated');
+            };
+            socket.onclose = (event) => settle(`closed ${event.code} ${event.reason}`);
+          })
+        );
+      }
+      for (const socket of sockets) {
+        socket.onclose = null;
+        if (socket.readyState === WebSocket.OPEN) socket.send(JSON.stringify({ type: 'leave' }));
+      }
+      return outcomes;
+    },
+    { websocketUrl: opened.websocketUrl, tickets }
+  );
+
+  expect(outcomes).toEqual([
+    ...Array<string>(LIVE_MAX_SEATS_PER_VIEWER).fill('seated'),
+    'closed 1008 Too many connections',
+  ]);
 });

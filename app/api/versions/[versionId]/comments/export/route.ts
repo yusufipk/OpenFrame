@@ -246,7 +246,12 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
 
     // Laying text out for a PDF measures it word by word on the request thread,
     // so the amount of text is bounded where CSV, which is a plain join, is not.
-    const pdfChars = records.reduce((sum, record) => sum + (record.content?.length ?? 0), 0);
+    // Everything the PDF draws counts: the names and tags beside each comment
+    // and the title in the header, not only the comment text.
+    const pdfChars = rows.reduce(
+      (sum, row) => sum + row.content.length + row.authorName.length + row.tag.length,
+      version.video.title.length
+    );
     if (pdfChars > MAX_PDF_EXPORT_CHARS) {
       return apiErrors.badRequest('These comments are too long for a PDF. Export them as CSV.');
     }

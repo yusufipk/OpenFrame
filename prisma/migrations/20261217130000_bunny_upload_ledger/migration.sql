@@ -7,6 +7,7 @@ CREATE TABLE "bunny_uploads" (
     "billedUserId" TEXT NOT NULL,
     "declaredSizeBytes" BIGINT NOT NULL,
     "reservationId" TEXT,
+    "outsider" BOOLEAN NOT NULL DEFAULT false,
     "settledSizeBytes" BIGINT,
     "rejectedAt" TIMESTAMP(3),
     "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,

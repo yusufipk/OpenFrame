@@ -10,6 +10,8 @@ import { db } from '@/lib/db';
 import { POST as createComment } from '@/app/api/versions/[versionId]/comments/route';
 import { DELETE as deleteComment } from '@/app/api/comments/[commentId]/route';
 import { POST as createVideo } from '@/app/api/projects/[projectId]/videos/route';
+import { POST as createAsset } from '@/app/api/videos/[videoId]/assets/route';
+import { POST as uploadImage } from '@/app/api/upload/image/route';
 import { POST as submitFeedback } from '@/app/api/feedback/route';
 import { DELETE as deleteFeedback } from '@/app/api/admin/feedback/[feedbackId]/route';
 import {
@@ -25,9 +27,15 @@ import { addProjectMember, createUser, createVideoAsset, seedVersion } from '../
 const IMAGE = '/api/upload/image/11111111-2222-4333-8444-555555555555.png';
 const OTHER_IMAGE = '/api/upload/image/66666666-7777-4888-9999-aaaaaaaaaaaa.png';
 const VOICE = '/api/upload/audio/bbbbbbbb-cccc-4ddd-8eee-ffffffffffff.webm';
+// A one pixel PNG.
+const PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+  'base64'
+);
 
 // tests/setup/api.ts stubs the named helpers in `@/lib/r2` but not `r2Client`,
-// which is what the cleanup reaches for. This recorder stands in for it.
+// which is what the cleanup reaches for. This recorder stands in for it, and for
+// the helper the upload routes delete through.
 const r2 = vi.hoisted(() => ({ deletedKeys: [] as string[] }));
 const deletedKeys = r2.deletedKeys;
 
@@ -36,6 +44,9 @@ vi.mock('@/lib/r2', async (importOriginal) => {
   const { DeleteObjectCommand } = await import('@aws-sdk/client-s3');
   return {
     ...actual,
+    deleteR2Object: async (key: string) => {
+      r2.deletedKeys.push(key);
+    },
     r2Client: {
       send: async (command: { input?: { Key?: string } }) => {
         if (command instanceof DeleteObjectCommand) r2.deletedKeys.push(command.input?.Key ?? '');
@@ -165,6 +176,105 @@ describe('attaching an image to a comment', () => {
     await upload({ videoId: 'some-other-video', userId: owner.id });
 
     expect((await post(version.id, [IMAGE])).status).toBe(400);
+  });
+});
+
+// One upload reserves storage once. If it could be attached again and again it
+// would back any number of rows with a single reservation.
+describe('using one upload twice', () => {
+  function attachAsset(videoId: string, provider = 'R2_IMAGE', sourceUrl = IMAGE) {
+    return callRoute(
+      createAsset,
+      apiRequest(`/api/videos/${videoId}/assets`, { body: { provider, sourceUrl } }),
+      { videoId }
+    );
+  }
+
+  function comment(versionId: string, body: Record<string, unknown>) {
+    return callRoute(
+      createComment,
+      apiRequest(`/api/versions/${versionId}/comments`, { body: { timestamp: 1, ...body } }),
+      { versionId }
+    );
+  }
+
+  it('makes one asset out of one uploaded image, however often it is offered', async () => {
+    const { owner, video } = await seedVersion();
+    signedInAs(owner);
+    await upload({ videoId: video.id, userId: owner.id });
+
+    const first = await attachAsset(video.id);
+    const second = await attachAsset(video.id);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(400);
+    expect(await db.videoAsset.count()).toBe(1);
+    expect(await db.mediaUpload.count()).toBe(0);
+  });
+
+  it('lets only one of two requests sent together attach the upload', async () => {
+    const { owner, video } = await seedVersion();
+    signedInAs(owner);
+    await upload({ videoId: video.id, userId: owner.id });
+
+    const responses = await Promise.all([attachAsset(video.id), attachAsset(video.id)]);
+
+    expect(responses.map((response) => response.status).sort()).toEqual([201, 400]);
+    expect(await db.videoAsset.count()).toBe(1);
+    // The request that lost gives back the storage it had set aside.
+    expect(await db.uploadReservation.count()).toBe(0);
+  });
+
+  it('plays an uploaded voice note on one comment only', async () => {
+    const { owner, video, version } = await seedVersion();
+    signedInAs(owner);
+    await upload({ url: VOICE, kind: 'audio', videoId: video.id, userId: owner.id });
+
+    const first = await comment(version.id, { voiceUrl: VOICE, voiceDuration: 3 });
+    const second = await comment(version.id, { voiceUrl: VOICE, voiceDuration: 3 });
+    const asAsset = await attachAsset(video.id, 'R2_AUDIO', VOICE);
+
+    expect(first.status).toBe(201);
+    expect(second.status).toBe(400);
+    expect(asAsset.status).toBe(400);
+    expect(await db.comment.count()).toBe(1);
+  });
+
+  it('does not let an image already on a comment become a second asset', async () => {
+    const { owner, video, version } = await seedVersion();
+    signedInAs(owner);
+    await upload({ videoId: video.id, userId: owner.id });
+
+    expect(
+      (await comment(version.id, { content: 'see attached', imageUrls: [IMAGE] })).status
+    ).toBe(201);
+    const assetsAfterComment = await db.videoAsset.count();
+
+    expect((await attachAsset(video.id)).status).toBe(400);
+    expect(await db.videoAsset.count()).toBe(assetsAfterComment);
+  });
+});
+
+describe('an upload whose owner could not be recorded', () => {
+  it('is taken out of storage again and reserves nothing', async () => {
+    const { owner, video } = await seedVersion();
+    signedInAs(owner);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(db.mediaUpload, 'create').mockRejectedValueOnce(new Error('database unavailable'));
+    const form = new FormData();
+    form.set('image', new File([new Uint8Array(PNG)], 'shot.png', { type: 'image/png' }));
+    form.set('videoId', video.id);
+
+    const response = await callRoute(
+      uploadImage,
+      apiRequest('/api/upload/image', { headers: { 'content-length': '420' }, rawBody: form })
+    );
+
+    expect(response.status).toBe(500);
+    expect(deletedKeys).toHaveLength(1);
+    expect(deletedKeys[0]).toMatch(/^images\/[0-9a-f-]{36}\.png$/);
+    expect(await db.mediaUpload.count()).toBe(0);
+    expect(await db.uploadReservation.count()).toBe(0);
   });
 });
 

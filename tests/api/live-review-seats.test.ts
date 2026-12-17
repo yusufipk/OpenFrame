@@ -152,4 +152,83 @@ describe('live review seats', () => {
     expect(fresh[12]).toBe(429);
     expect(back.status).toBe(200);
   });
+
+  it('counts a join that names no seat as a new seat, whatever else it carries', async () => {
+    const room = await startRoom();
+    signedInAs(room.member);
+    vi.stubEnv('DISABLE_RATE_LIMIT', 'false');
+
+    const empty = await call(room.video.id, {
+      action: 'join',
+      versionId: room.version.id,
+      participantId: '',
+    });
+    const statuses: number[] = [];
+    for (let n = 0; n < 13; n++) {
+      statuses.push(
+        (
+          await call(room.video.id, {
+            action: 'start',
+            versionId: room.version.id,
+            participantId: 'not-a-seat',
+          })
+        ).status
+      );
+    }
+
+    expect(empty.status).toBe(400);
+    // Starting is held to the new-seat limit even with a participant id attached.
+    expect(statuses[12]).toBe(429);
+    expect(
+      await db.liveReviewParticipant.count({
+        where: { sessionId: room.sessionId, userId: room.member.id },
+      })
+    ).toBe(0);
+  });
+
+  it('makes a lapsed seat fit in the room again before handing out a ticket for it', async () => {
+    const room = await startRoom();
+    signedInAs(room.member);
+    const first = await call(room.video.id, { action: 'join', versionId: room.version.id });
+    const { participantId } = await readData<{ participantId: string }>(first);
+    // The seat was never taken up by a socket and its few seconds have passed.
+    await db.liveReviewParticipant.update({
+      where: { id: participantId },
+      data: { createdAt: new Date(Date.now() - 20_000) },
+    });
+    for (let n = 1; n < LIVE_MAX_PARTICIPANTS; n++) {
+      await seat(room.sessionId, n, { connected: true });
+    }
+    const back = () =>
+      call(room.video.id, { action: 'join', versionId: room.version.id, participantId });
+
+    expect((await back()).status).toBe(409);
+
+    await db.liveReviewParticipant.deleteMany({
+      where: { sessionId: room.sessionId, guestIdentityId: 'guest-1' },
+    });
+    expect((await back()).status).toBe(200);
+  });
+
+  it('lets a connected participant come back for a new ticket while the room is full', async () => {
+    const room = await startRoom();
+    signedInAs(room.member);
+    const first = await call(room.video.id, { action: 'join', versionId: room.version.id });
+    const { participantId } = await readData<{ participantId: string }>(first);
+    await db.liveReviewTicket.updateMany({
+      where: { participantId },
+      data: { usedAt: new Date() },
+    });
+    for (let n = 2; n < LIVE_MAX_PARTICIPANTS; n++) {
+      await seat(room.sessionId, n, { connected: true });
+    }
+
+    const back = await call(room.video.id, {
+      action: 'join',
+      versionId: room.version.id,
+      participantId,
+    });
+
+    expect(back.status).toBe(200);
+  });
 });

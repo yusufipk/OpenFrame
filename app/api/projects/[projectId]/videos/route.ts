@@ -12,8 +12,10 @@ import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response
 import { readBunnyUploadGrant } from '@/lib/bunny-upload-token';
 import {
   BUNNY_UPLOAD_REJECTED_MESSAGE,
+  BunnyUploadRejectedError,
   billableBunnySize,
   checkBunnyUpload,
+  settleBunnySizeForAttach,
 } from '@/lib/bunny-upload-size';
 import {
   canonicalBunnyThumbnailUrl,
@@ -334,6 +336,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
 
       // Released in the transaction that records the size, so the bytes are never
       // counted twice and never counted zero times.
+      if (normalizedProviderId === 'bunny') {
+        versionSizeBytes = await settleBunnySizeForAttach(tx, normalizedVideoId, versionSizeBytes);
+      }
       if (bunnyReservation) {
         await tx.uploadReservation.deleteMany({
           where: {
@@ -416,6 +421,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     if (error instanceof ContentError) return apiErrors.forbidden(error.message);
+    if (error instanceof BunnyUploadRejectedError) {
+      return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+    }
     logError('Error creating video:', error);
     return apiErrors.internalError('Failed to create video');
   }

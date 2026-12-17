@@ -2,7 +2,7 @@ import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
+import { deleteR2Object, r2Client, R2_BUCKET_NAME } from '@/lib/r2';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { rateLimit } from '@/lib/rate-limit';
@@ -211,6 +211,8 @@ async function handlePost(request: NextRequest) {
         sizeBytes: BigInt(buffer.length),
       });
     } catch (uploadError) {
+      // The object may already be stored with nothing pointing at it.
+      await deleteR2Object(key).catch(() => undefined);
       await releaseStorageReservation(
         reservationId,
         workspaceOwnerId,

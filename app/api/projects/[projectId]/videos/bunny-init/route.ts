@@ -23,7 +23,7 @@ import {
   UPLOAD_RESERVATION_PURPOSES,
 } from '@/lib/storage-quota';
 import { parseDeclaredUploadSize } from '@/lib/upload-size';
-import { recordBunnyUpload } from '@/lib/bunny-upload-size';
+import { discardUnrecordedBunnyVideo, recordBunnyUpload } from '@/lib/bunny-upload-size';
 
 type RouteParams = { params: Promise<{ projectId: string }> };
 
@@ -184,6 +184,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       reservationId,
     });
     if (!recorded) {
+      await discardUnrecordedBunnyVideo(videoId);
       await releaseStorageReservation(
         reservationId,
         billedUserId,

@@ -62,3 +62,69 @@ export async function downgradeScopedGrants(
     data: { role: ProjectMemberRole.COMMENTATOR },
   });
 }
+
+/**
+ * Withdraws the invitations still waiting for a person inside a workspace or
+ * project. One sent before they were removed, or one that would hand back the
+ * role they were just taken down from, is otherwise a way straight back in.
+ * `adminOnly` is for a demotion, where invitations to comment stay.
+ */
+export async function cancelPendingInvitationsFor(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  scope: Scope,
+  options: { adminOnly?: boolean } = {}
+): Promise<void> {
+  const person = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+  if (!person?.email) return;
+  await tx.invitation.updateMany({
+    where: {
+      email: { equals: person.email, mode: 'insensitive' },
+      status: InvitationStatus.PENDING,
+      ...(options.adminOnly ? { role: 'ADMIN' as const } : {}),
+      ...invitationFilter(scope),
+    },
+    data: { status: InvitationStatus.CANCELED },
+  });
+}
+
+/**
+ * The same two withdrawals for one folder (with everything below it) or one
+ * video: the invitations a person sent there, and the ones waiting for them.
+ * Used when their grant on that folder or video is taken away and nothing wider
+ * still lets them manage it.
+ */
+export async function cancelContentInvitations(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  target: { projectId: string; folderIds: string[] } | { projectId: string; videoId: string }
+): Promise<void> {
+  const where: Prisma.InvitationWhereInput =
+    'videoId' in target
+      ? { videoId: target.videoId }
+      : {
+          OR: [
+            { folderId: { in: target.folderIds } },
+            { video: { folderId: { in: target.folderIds } } },
+          ],
+        };
+  const person = await tx.user.findUnique({ where: { id: userId }, select: { email: true } });
+  await tx.invitation.updateMany({
+    where: {
+      projectId: target.projectId,
+      status: InvitationStatus.PENDING,
+      AND: [
+        where,
+        {
+          OR: [
+            { invitedById: userId },
+            ...(person?.email
+              ? [{ email: { equals: person.email, mode: 'insensitive' as const } }]
+              : []),
+          ],
+        },
+      ],
+    },
+    data: { status: InvitationStatus.CANCELED },
+  });
+}

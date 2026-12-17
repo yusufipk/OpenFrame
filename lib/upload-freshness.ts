@@ -1,11 +1,15 @@
+import type { Prisma } from '@prisma/client';
 import {
+  consumeMediaUploads,
   findAttachableUpload,
   UNATTACHED_UPLOAD_TTL_MS,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
   type MediaUploadClaim,
   type MediaUploadKind,
 } from '@/lib/media-uploads';
 
-export { UNATTACHED_UPLOAD_TTL_MS };
+export { UNATTACHED_UPLOAD_TTL_MS, UPLOAD_ALREADY_ATTACHED_MESSAGE, UploadAlreadyAttachedError };
 
 export type AttachmentCheck = { isFresh: boolean; sizeBytes: bigint };
 
@@ -30,4 +34,16 @@ export async function isFreshAttachment(
   const upload = await findAttachableUpload(url, kind, { ...claim, purpose: 'attachment' });
   if (!upload) return { isFresh: false, sizeBytes: BigInt(0) };
   return { isFresh: true, sizeBytes: upload.sizeBytes };
+}
+
+/**
+ * Uses up the uploads a request is attaching, inside the transaction that writes
+ * the rows for them. Throws `UploadAlreadyAttachedError` when one of them has
+ * been attached already, which rolls the whole attachment back.
+ */
+export async function consumeAttachments(
+  tx: Pick<Prisma.TransactionClient, 'mediaUpload'>,
+  urls: string[]
+): Promise<void> {
+  await consumeMediaUploads(tx, urls);
 }

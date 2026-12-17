@@ -11,7 +11,13 @@ import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response
 import { getGuestIdentityFromRequest } from '@/lib/guest-identity';
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { parseCommentImageUrls } from '@/lib/comment-images';
-import { isFreshAttachment } from '@/lib/upload-freshness';
+import { VERSION_THREAD_FULL_MESSAGE, versionThreadHasRoom } from '@/lib/comment-limits';
+import {
+  consumeAttachments,
+  isFreshAttachment,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+} from '@/lib/upload-freshness';
 import { extractImageFileNameFromProxyUrl, sanitizeAssetDisplayName } from '@/lib/video-assets';
 import {
   reserveStorageQuota,
@@ -211,6 +217,15 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       return apiErrors.forbidden('Only the author can edit comment content');
     }
 
+    // An edit that makes the comment longer counts against the thread's ceiling
+    // the way a new comment does.
+    if (typeof content === 'string') {
+      const growth = content.trim().length - (comment.content ?? '').length;
+      if (growth > 0 && !(await versionThreadHasRoom(comment.versionId, 0, growth))) {
+        return apiErrors.badRequest(VERSION_THREAD_FULL_MESSAGE);
+      }
+    }
+
     let desiredImageUrls: string[] = [];
     let removedImageUrls: string[] = [];
     let addedImages: { url: string; sizeBytes: bigint }[] = [];
@@ -331,6 +346,11 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
 
       if (wantsImageUpdate) {
         await tx.$queryRaw`SELECT id FROM comments WHERE id = ${commentId} FOR UPDATE`;
+        // Each upload backs one attachment, so it is used up with the rows below.
+        await consumeAttachments(
+          tx,
+          addedImages.map((image) => image.url)
+        );
         if (removedImageUrls.length > 0) {
           // Only the link is dropped. The file stays in R2 and in the assets pane,
           // which is where a detached upload is deleted from and where its storage
@@ -431,6 +451,9 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       attachmentBilledUserId,
       UPLOAD_RESERVATION_PURPOSES.ATTACHMENT
     );
+    if (error instanceof UploadAlreadyAttachedError) {
+      return apiErrors.badRequest(UPLOAD_ALREADY_ATTACHED_MESSAGE);
+    }
     logError('Error updating comment:', error);
     return apiErrors.internalError('Failed to update comment');
   }

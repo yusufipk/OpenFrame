@@ -1170,6 +1170,8 @@ model BunnyUpload {
   billedUserId      String
   declaredSizeBytes BigInt
   reservationId     String?
+  /// Opened by someone who cannot manage the video's assets, such as a guest on a share link.
+  outsider          Boolean   @default(false)
   /// The stored file's measured size, once Bunny has finished and it is below the declared one.
   settledSizeBytes  BigInt?
   rejectedAt        DateTime?

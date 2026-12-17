@@ -223,6 +223,281 @@ describe('removing a project member', () => {
   });
 });
 
+describe('what the workspace still gives a removed project member', () => {
+  // Removed from the project but still a commenter in the workspace: the person
+  // keeps seeing the project, so the grants stay, but not as an editor.
+  it('brings their grants down to commenting when the workspace only lets them comment', async () => {
+    const f = await fixture();
+    await addWorkspaceMember({ workspaceId: f.workspace.id, userId: f.member.id });
+    const membership = await addProjectMember({
+      projectId: f.project.id,
+      userId: f.member.id,
+      role: 'ADMIN',
+    });
+    await grant(f, 'ADMIN');
+    await createInvitation({ invitedById: f.member.id, scope: 'PROJECT', projectId: f.project.id });
+    signedInAs(f.owner);
+
+    const response = await callRoute(
+      removeProjectMember,
+      apiRequest(`/api/projects/${f.project.id}/members/${membership.id}`, { method: 'DELETE' }),
+      { projectId: f.project.id, memberId: membership.id }
+    );
+
+    expect(response.status).toBe(200);
+    expect(
+      (await db.projectFolderMember.findFirstOrThrow({ where: { folderId: f.folder.id } })).role
+    ).toBe('COMMENTATOR');
+    expect((await db.videoMember.findFirstOrThrow({ where: { videoId: f.video.id } })).role).toBe(
+      'COMMENTATOR'
+    );
+    expect(await invitationsSentBy(f.member.id, 'CANCELED')).toBe(1);
+  });
+});
+
+// An invitation waiting for someone is a membership they have not picked up yet.
+// Left in place, it undoes the removal or the demotion the next time they open it.
+describe('invitations waiting for the person', () => {
+  async function waitingFor(
+    f: Awaited<ReturnType<typeof fixture>>,
+    input: Partial<Parameters<typeof createInvitation>[0]>
+  ) {
+    return createInvitation({
+      invitedById: f.owner.id,
+      email: f.member.email!.toUpperCase(),
+      scope: 'PROJECT',
+      projectId: f.project.id,
+      ...input,
+    });
+  }
+
+  async function statusOf(invitation: { id: string }) {
+    return (await db.invitation.findUniqueOrThrow({ where: { id: invitation.id } })).status;
+  }
+
+  it('are withdrawn across the workspace when they are removed from it', async () => {
+    const f = await fixture();
+    const membership = await addWorkspaceMember({
+      workspaceId: f.workspace.id,
+      userId: f.member.id,
+    });
+    const toWorkspace = await waitingFor(f, {
+      scope: 'WORKSPACE',
+      workspaceId: f.workspace.id,
+      projectId: null,
+      role: 'ADMIN',
+    });
+    const toProject = await waitingFor(f, {});
+    const toFolder = await waitingFor(f, { scope: 'FOLDER', folderId: f.folder.id });
+    const elsewhere = await waitingFor(f, { projectId: f.elsewhere.project.id });
+    const somebodyElse = await createInvitation({
+      invitedById: f.owner.id,
+      scope: 'PROJECT',
+      projectId: f.project.id,
+    });
+    signedInAs(f.owner);
+
+    await callRoute(
+      removeWorkspaceMember,
+      apiRequest(`/api/workspaces/${f.workspace.id}/members/${membership.id}`, {
+        method: 'DELETE',
+      }),
+      { workspaceId: f.workspace.id, memberId: membership.id }
+    );
+
+    expect(await statusOf(toWorkspace)).toBe('CANCELED');
+    expect(await statusOf(toProject)).toBe('CANCELED');
+    expect(await statusOf(toFolder)).toBe('CANCELED');
+    expect(await statusOf(elsewhere)).toBe('PENDING');
+    expect(await statusOf(somebodyElse)).toBe('PENDING');
+  });
+
+  it('lose only the editor ones when they are demoted', async () => {
+    const f = await fixture();
+    const membership = await addWorkspaceMember({
+      workspaceId: f.workspace.id,
+      userId: f.member.id,
+      role: 'ADMIN',
+    });
+    const asEditor = await waitingFor(f, { role: 'ADMIN' });
+    const asCommenter = await waitingFor(f, {
+      scope: 'FOLDER',
+      folderId: f.folder.id,
+      role: 'COMMENTATOR',
+    });
+    signedInAs(f.owner);
+
+    await callRoute(
+      changeWorkspaceRole,
+      apiRequest(`/api/workspaces/${f.workspace.id}/members/${membership.id}`, {
+        method: 'PATCH',
+        body: { role: 'COMMENTATOR' },
+      }),
+      { workspaceId: f.workspace.id, memberId: membership.id }
+    );
+
+    expect(await statusOf(asEditor)).toBe('CANCELED');
+    expect(await statusOf(asCommenter)).toBe('PENDING');
+  });
+
+  it('are withdrawn inside the project when they are removed from it', async () => {
+    const f = await fixture();
+    const membership = await addProjectMember({ projectId: f.project.id, userId: f.member.id });
+    const toVideo = await waitingFor(f, { scope: 'VIDEO', videoId: f.video.id, role: 'ADMIN' });
+    const elsewhere = await waitingFor(f, { projectId: f.elsewhere.project.id });
+    signedInAs(f.owner);
+
+    await callRoute(
+      removeProjectMember,
+      apiRequest(`/api/projects/${f.project.id}/members/${membership.id}`, { method: 'DELETE' }),
+      { projectId: f.project.id, memberId: membership.id }
+    );
+
+    expect(await statusOf(toVideo)).toBe('CANCELED');
+    expect(await statusOf(elsewhere)).toBe('PENDING');
+  });
+});
+
+describe('taking a folder or video grant away', () => {
+  function revoke(f: Awaited<ReturnType<typeof fixture>>, body: Record<string, unknown>) {
+    return callRoute(
+      folderAction,
+      apiRequest(`/api/projects/${f.project.id}/folders`, {
+        body: { action: 'revokeMember', ...body },
+      }),
+      { projectId: f.project.id }
+    );
+  }
+
+  async function folderAdmin(f: Awaited<ReturnType<typeof fixture>>) {
+    const inner = await db.projectFolder.create({
+      data: { projectId: f.project.id, name: 'Inner', parentId: f.folder.id },
+    });
+    const clip = await db.video.create({
+      data: { projectId: f.project.id, title: 'Clip in the folder', folderId: inner.id },
+    });
+    const grantRow = await db.projectFolderMember.create({
+      data: { folderId: f.folder.id, userId: f.member.id, role: 'ADMIN' },
+    });
+    const sent = {
+      onFolder: await createInvitation({
+        invitedById: f.member.id,
+        scope: 'FOLDER',
+        projectId: f.project.id,
+        folderId: f.folder.id,
+        role: 'ADMIN',
+      }),
+      below: await createInvitation({
+        invitedById: f.member.id,
+        scope: 'FOLDER',
+        projectId: f.project.id,
+        folderId: inner.id,
+      }),
+      onClip: await createInvitation({
+        invitedById: f.member.id,
+        scope: 'VIDEO',
+        projectId: f.project.id,
+        videoId: clip.id,
+      }),
+    };
+    const waiting = await createInvitation({
+      invitedById: f.owner.id,
+      email: f.member.email!,
+      scope: 'FOLDER',
+      projectId: f.project.id,
+      folderId: f.folder.id,
+      role: 'ADMIN',
+    });
+    const untouched = {
+      ownersOnFolder: await createInvitation({
+        invitedById: f.owner.id,
+        scope: 'FOLDER',
+        projectId: f.project.id,
+        folderId: f.folder.id,
+      }),
+      membersOnOtherVideo: await createInvitation({
+        invitedById: f.member.id,
+        scope: 'VIDEO',
+        projectId: f.project.id,
+        videoId: f.video.id,
+      }),
+    };
+    return { grantRow, sent, waiting, untouched };
+  }
+
+  async function statuses(rows: Record<string, { id: string }>) {
+    const result: Record<string, string> = {};
+    for (const [name, row] of Object.entries(rows)) {
+      result[name] = (await db.invitation.findUniqueOrThrow({ where: { id: row.id } })).status;
+    }
+    return result;
+  }
+
+  it('withdraws what the person sent for that folder and below, and what was waiting for them', async () => {
+    const f = await fixture();
+    const admin = await folderAdmin(f);
+    signedInAs(f.owner);
+
+    const response = await revoke(f, { folderId: f.folder.id, memberId: admin.grantRow.id });
+
+    expect(response.status).toBe(200);
+    expect(await db.projectFolderMember.count({ where: { folderId: f.folder.id } })).toBe(0);
+    expect(await statuses(admin.sent)).toEqual({
+      onFolder: 'CANCELED',
+      below: 'CANCELED',
+      onClip: 'CANCELED',
+    });
+    expect(await statuses({ waiting: admin.waiting })).toEqual({ waiting: 'CANCELED' });
+    expect(await statuses(admin.untouched)).toEqual({
+      ownersOnFolder: 'PENDING',
+      membersOnOtherVideo: 'PENDING',
+    });
+  });
+
+  it('leaves the invitations of someone who still manages the project', async () => {
+    const f = await fixture();
+    const admin = await folderAdmin(f);
+    await addProjectMember({ projectId: f.project.id, userId: f.member.id, role: 'ADMIN' });
+    signedInAs(f.owner);
+
+    await revoke(f, { folderId: f.folder.id, memberId: admin.grantRow.id });
+
+    expect(await statuses(admin.sent)).toEqual({
+      onFolder: 'PENDING',
+      below: 'PENDING',
+      onClip: 'PENDING',
+    });
+  });
+
+  it('does the same for a grant on one video', async () => {
+    const f = await fixture();
+    const grantRow = await db.videoMember.create({
+      data: { videoId: f.video.id, userId: f.member.id, role: 'ADMIN' },
+    });
+    const sent = await createInvitation({
+      invitedById: f.member.id,
+      scope: 'VIDEO',
+      projectId: f.project.id,
+      videoId: f.video.id,
+    });
+    const elsewhere = await createInvitation({
+      invitedById: f.member.id,
+      scope: 'FOLDER',
+      projectId: f.project.id,
+      folderId: f.folder.id,
+    });
+    signedInAs(f.owner);
+
+    const response = await revoke(f, { videoId: f.video.id, memberId: grantRow.id });
+
+    expect(response.status).toBe(200);
+    expect(await statuses({ sent, elsewhere })).toEqual({
+      sent: 'CANCELED',
+      elsewhere: 'PENDING',
+    });
+  });
+});
+
 describe('invitation and naming limits', () => {
   // A folder or video invitation mails an address the caller chose, the same
   // as a workspace invitation, so it shares that hourly ceiling.

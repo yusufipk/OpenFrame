@@ -83,6 +83,32 @@ export async function findAttachableUpload(
   return { sizeBytes: upload.sizeBytes };
 }
 
+/** Thrown inside an attach transaction when an upload has been used up already. */
+export class UploadAlreadyAttachedError extends Error {
+  constructor() {
+    super('Upload already attached');
+  }
+}
+
+export const UPLOAD_ALREADY_ATTACHED_MESSAGE =
+  'This upload is already attached. Please upload the file again.';
+
+/**
+ * Uses up the uploads behind `urls` for the rows the surrounding transaction
+ * writes. An upload backs one attachment. Without this the same file could be
+ * attached again and again while it was fresh, and every one of those rows would
+ * be billed to the account that pays for the storage.
+ */
+export async function consumeMediaUploads(
+  client: MediaUploadClient,
+  urls: string[]
+): Promise<void> {
+  const unique = [...new Set(urls)];
+  if (unique.length === 0) return;
+  const { count } = await client.mediaUpload.deleteMany({ where: { url: { in: unique } } });
+  if (count !== unique.length) throw new UploadAlreadyAttachedError();
+}
+
 /** Drop the rows of objects that no longer exist. */
 export async function forgetMediaUploads(urls: string[]): Promise<void> {
   if (urls.length === 0) return;

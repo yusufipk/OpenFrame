@@ -46,6 +46,13 @@ export async function decideOAuthSignIn(input: {
     return '/login?error=OAuthEmailNotVerified';
   }
 
+  // A cookie that no longer passes the jwt callback is cleared by the caller
+  // before anything else happens, including a sign-in to an account that is
+  // already linked: Auth.js would still decode it, take it for the signed-in
+  // user and refuse a provider account that belongs to somebody else, on every
+  // attempt, with nothing on screen that offers to sign out.
+  if (session === 'stale') return '/login?error=SessionExpired';
+
   // OAuth sign-in: allow existing OAuth accounts regardless of invite setting
   if (account?.providerAccountId && account?.provider) {
     const existingAccount = await db.account.findUnique({
@@ -67,7 +74,6 @@ export async function decideOAuthSignIn(input: {
   // accounts this way, so a new provider account is only accepted from a
   // browser that is signed out.
   if (session === 'live') return '/login?error=AlreadySignedIn';
-  if (session === 'stale') return '/login?error=SessionExpired';
 
   // New OAuth user: block when invite-only mode is active
   if (isInviteCodeRequired()) {
@@ -104,18 +110,28 @@ async function supersedeUnverifiedPasswordSignup(
   if (!pending) return;
 
   try {
-    await db.$transaction([
-      db.user.update({
-        where: { id: pending.id },
+    const handedOver = await db.$transaction(async (tx) => {
+      // Conditional on the row still being the unverified password signup that
+      // was read above. Its owner may have verified it in the meantime, and a
+      // verified account must never lose its password to this.
+      const claimed = await tx.user.updateMany({
+        where: {
+          id: pending.id,
+          emailVerified: null,
+          password: { not: null },
+          accounts: { none: {} },
+        },
         data: { password: null, emailVerified: new Date(), sessionVersion: { increment: 1 } },
-      }),
-      db.verificationToken.deleteMany({ where: { identifier: email } }),
-      db.account.create({
+      });
+      if (claimed.count !== 1) return false;
+
+      await tx.verificationToken.deleteMany({ where: { identifier: email } });
+      await tx.account.create({
         data: {
           userId: pending.id,
-          type: account.type,
-          provider: account.provider,
-          providerAccountId: account.providerAccountId,
+          type: account.type!,
+          provider: account.provider!,
+          providerAccountId: account.providerAccountId!,
           refresh_token: account.refresh_token ?? null,
           access_token: account.access_token ?? null,
           expires_at: account.expires_at ?? null,
@@ -124,11 +140,14 @@ async function supersedeUnverifiedPasswordSignup(
           id_token: account.id_token ?? null,
           session_state: typeof account.session_state === 'string' ? account.session_state : null,
         },
-      }),
-    ]);
+      });
+      return true;
+    });
+    // Somebody else settled the row first; Auth.js answers the way it always has.
+    if (!handedOver) return;
   } catch (error) {
-    // Losing a race with another callback or a verification leaves the row as it
-    // was, and Auth.js then answers the way it always has.
+    // Losing a race with another callback leaves the row as it was, and Auth.js
+    // then answers the way it always has.
     logError('Failed to hand a pending signup to its OAuth provider', error);
     return;
   }

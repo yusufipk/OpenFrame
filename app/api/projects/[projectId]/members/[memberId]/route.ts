@@ -9,6 +9,7 @@ import { logError } from '@/lib/logger';
 import { checkEditorAddition, editorLimitResponse, getWorkspaceOwnerId } from '@/lib/editor-limit';
 import {
   cancelIssuedInvitations,
+  cancelPendingInvitationsFor,
   downgradeScopedGrants,
   revokeScopedGrants,
 } from '@/lib/member-revocation';
@@ -124,6 +125,7 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       ) {
         await downgradeScopedGrants(tx, member.userId, { projectId });
         await cancelIssuedInvitations(tx, member.userId, { projectId });
+        await cancelPendingInvitationsFor(tx, member.userId, { projectId }, { adminOnly: true });
       }
       return updated;
     });
@@ -178,13 +180,21 @@ async function handleDelete(request: NextRequest, { params }: RouteParams) {
     }
 
     await db.$transaction(async (tx) => {
-      // Someone who still reaches the project through the workspace keeps the
-      // grants and invitations that membership entitles them to.
-      if (!(await keepsWorkspaceAccess(tx, project, memberToRemove.userId))) {
+      // What is left depends on what the workspace still gives the person.
+      // Nothing: their folder and video grants go. Commenting only: those grants
+      // come down to commenting, as a demotion would leave them. Either way the
+      // invitations they sent are withdrawn unless they still manage the project,
+      // and so is any invitation that would bring them back into it.
+      const keepsAccess = await keepsWorkspaceAccess(tx, project, memberToRemove.userId);
+      const keepsEdit = await keepsEditRights(tx, project, memberToRemove.userId);
+      if (!keepsAccess) {
         await revokeScopedGrants(tx, memberToRemove.userId, { projectId });
+      } else if (!keepsEdit) {
+        await downgradeScopedGrants(tx, memberToRemove.userId, { projectId });
       }
-      if (!(await keepsEditRights(tx, project, memberToRemove.userId))) {
+      if (!keepsEdit) {
         await cancelIssuedInvitations(tx, memberToRemove.userId, { projectId });
+        await cancelPendingInvitationsFor(tx, memberToRemove.userId, { projectId });
       }
       await tx.projectMember.delete({ where: { id: memberToRemove.id } });
     });

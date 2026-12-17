@@ -1,7 +1,8 @@
+import { createHash } from 'node:crypto';
 import { NextRequest, NextResponse } from 'next/server';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { consumeVerificationToken } from '@/lib/email-verification';
-import { rateLimit } from '@/lib/rate-limit';
+import { checkRateLimit, rateLimit } from '@/lib/rate-limit';
 import { logError } from '@/lib/logger';
 import { getPublicOrigin, isTrustedSameOriginRequest } from '@/lib/request-origin';
 import { getSafeCallbackUrl } from '@/lib/safe-redirect';
@@ -59,6 +60,16 @@ export async function POST(request: NextRequest) {
     }
     if (!password || password.length > 128) {
       return apiErrors.badRequest('Enter your password.');
+    }
+
+    // The limit above is per address. A link that leaked could still have its
+    // password guessed from many addresses, so the link has a ceiling of its own.
+    const tokenLimit = await checkRateLimit(
+      `verify-email-token:${createHash('sha256').update(token).digest('hex')}`,
+      'verify-email-token'
+    );
+    if (!tokenLimit.allowed) {
+      return apiErrors.rateLimited('Too many attempts. Please try again later.');
     }
 
     const outcome = await consumeVerificationToken(token, password);

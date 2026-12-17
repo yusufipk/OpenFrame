@@ -27,6 +27,7 @@ import {
   sendInvitationEmail,
 } from '@/lib/invitations';
 import { isValidEmailAddress, normalizeEmail } from '@/lib/email-validation';
+import { cancelContentInvitations } from '@/lib/member-revocation';
 import { logError } from '@/lib/logger';
 import {
   checkEditorAddition,
@@ -236,9 +237,35 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (action === 'revokeMember') {
         const memberId = contentId(body.memberId);
         if (!memberId) throw new ContentError(400, 'Member required');
+        const removed = videoId
+          ? await tx.videoMember.findFirst({
+              where: { id: memberId, videoId },
+              select: { userId: true },
+            })
+          : await tx.projectFolderMember.findFirst({
+              where: { id: memberId, folderId: folderId! },
+              select: { userId: true },
+            });
         if (videoId) await tx.videoMember.deleteMany({ where: { id: memberId, videoId } });
         else
           await tx.projectFolderMember.deleteMany({ where: { id: memberId, folderId: folderId! } });
+        if (removed) {
+          // Invitations outlive the grant that let the person send them, and one
+          // waiting for the person would give the grant straight back. Both are
+          // withdrawn unless something wider still lets them manage this content.
+          const remaining = videoId
+            ? await checkVideoAccess(videoId, removed.userId, tx)
+            : await checkFolderAccess(projectId, folderId, removed.userId, tx);
+          if (!remaining?.canEdit) {
+            await cancelContentInvitations(
+              tx,
+              removed.userId,
+              videoId
+                ? { projectId, videoId }
+                : { projectId, folderIds: await folderSubtree(tx, projectId, folderId!) }
+            );
+          }
+        }
         return { removed: true };
       }
       if (action === 'revokeInvitation') {

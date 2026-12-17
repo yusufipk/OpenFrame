@@ -13,11 +13,13 @@ import { POST as createVideoRoute } from '@/app/api/projects/[projectId]/videos/
 import { notifyBunnyReady } from '@/lib/bunny-ready';
 import {
   billableBunnySize,
+  BunnyUploadRejectedError,
   checkBunnyUpload,
   exceedsDeclaredSize,
   recordBunnyUpload,
+  settleBunnySizeForAttach,
 } from '@/lib/bunny-upload-size';
-import { getUserBunnyStorageBytes, getUserUnbackedOutsiderBunnyBytes } from '@/lib/admin-stats';
+import { getBunnyReportedBytesByVideo, getUserBunnyStorageBytes } from '@/lib/admin-stats';
 import { reserveStorageQuota, UPLOAD_RESERVATION_PURPOSES } from '@/lib/storage-quota';
 import { apiRequest, callRoute, readData, readError } from '../helpers/request';
 import { signedInAs } from '../helpers/session';
@@ -43,8 +45,11 @@ const GUID = 'bunnyvideo-size-abcdefgh';
 let originalBytes: bigint | null;
 let deletedGuids: string[];
 let createdGuids: number;
+/** Runs while the size is being read, where a webhook for the same upload can land. */
+let whileMeasuring: (() => Promise<unknown>) | null;
 
 beforeEach(() => {
+  whileMeasuring = null;
   originalBytes = null;
   deletedGuids = [];
   createdGuids = 0;
@@ -60,6 +65,7 @@ beforeEach(() => {
     vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = String(input);
       if (url.startsWith('https://vz-test.b-cdn.net/')) {
+        await whileMeasuring?.();
         if (originalBytes === null) return new Response(null, { status: 404 });
         return new Response(null, {
           status: 200,
@@ -332,6 +338,82 @@ describe('attaching a Bunny upload', () => {
     expect(await db.uploadReservation.count()).toBe(0);
     expect(deletedGuids).toEqual([grant.videoId]);
   });
+
+  // The size is read before the transaction that writes the row. A webhook that
+  // lands in between has already updated every row it could find.
+  it('refuses an upload a webhook rejected after its size was read', async () => {
+    whileMeasuring = () =>
+      db.bunnyUpload.updateMany({ data: { rejectedAt: new Date(), reservationId: null } });
+
+    const { response } = await initAndAttach(BigInt(100) * MIB, null);
+
+    expect(response.status).toBe(400);
+    expect(await readError(response)).toContain('larger than the size');
+    expect(await db.video.count()).toBe(0);
+    expect(await db.videoVersion.count()).toBe(0);
+  });
+
+  it('records the measured size when a webhook settled it after the size was read', async () => {
+    whileMeasuring = () =>
+      db.bunnyUpload.updateMany({ data: { settledSizeBytes: BigInt(30) * MIB } });
+
+    const { response } = await initAndAttach(BigInt(100) * MIB, null);
+
+    expect(response.status).toBe(201);
+    expect(
+      (await db.videoVersion.findFirstOrThrow({ where: { providerId: 'bunny' } })).sizeBytes
+    ).toBe(BigInt(30) * MIB);
+  });
+
+  it('removes the Bunny video again when the upload cannot be written down', async () => {
+    const { owner, project } = await seedProject({ ownerUser: await createSubscribedUser() });
+    signedInAs(owner);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(db.bunnyUpload, 'create').mockRejectedValueOnce(new Error('database is away'));
+
+    const response = await callRoute(
+      initProjectBunnyUpload,
+      apiRequest(`/api/projects/${project.id}/videos/bunny-init`, {
+        body: { title: 'A clip', sizeBytes: (BigInt(100) * MIB).toString() },
+      }),
+      { projectId: project.id }
+    );
+
+    expect(response.status).toBe(500);
+    expect(deletedGuids).toEqual(['bunnyvideo-1-abcdefgh']);
+    expect(await db.uploadReservation.count()).toBe(0);
+  });
+});
+
+describe('settleBunnySizeForAttach', () => {
+  const settle = (sizeBytes: bigint) =>
+    db.$transaction((tx) => settleBunnySizeForAttach(tx, GUID, sizeBytes));
+
+  it('keeps the size it was given for an upload with no record or no measurement', async () => {
+    expect(await settle(BigInt(100) * MIB)).toBe(BigInt(100) * MIB);
+
+    await track(BigInt(100) * MIB);
+
+    expect(await settle(BigInt(100) * MIB)).toBe(BigInt(100) * MIB);
+  });
+
+  it('takes the measured size once it is smaller, and never a larger one', async () => {
+    await track(BigInt(100) * MIB);
+    await db.bunnyUpload.update({
+      where: { videoId: GUID },
+      data: { settledSizeBytes: BigInt(40) * MIB },
+    });
+
+    expect(await settle(BigInt(100) * MIB)).toBe(BigInt(40) * MIB);
+    expect(await settle(BigInt(10) * MIB)).toBe(BigInt(10) * MIB);
+  });
+
+  it('throws for an upload that was rejected', async () => {
+    await track(BigInt(100) * MIB);
+    await db.bunnyUpload.update({ where: { videoId: GUID }, data: { rejectedAt: new Date() } });
+
+    await expect(settle(BigInt(100) * MIB)).rejects.toBeInstanceOf(BunnyUploadRejectedError);
+  });
 });
 
 describe('uploads from people who cannot manage the video', () => {
@@ -377,12 +459,65 @@ describe('uploads from people who cannot manage the video', () => {
     expect('reservationId' in (await reserve(owner.id, GIB, true))).toBe(true);
   });
 
-  it('counts what an attached asset declared and Bunny never received', async () => {
-    const { owner } = await seedProject();
-    // The asset is charged at its declared size, and all of it is unbacked.
-    vi.mocked(getUserBunnyStorageBytes).mockResolvedValueOnce(Number(GIB));
-    vi.mocked(getUserUnbackedOutsiderBunnyBytes).mockResolvedValueOnce(GIB);
+  // An asset row is charged at its declared size from the moment it is attached,
+  // and it can be attached without the file ever being sent. What Bunny does not
+  // hold for such a row counts as still pending for the people who opened it.
+  describe('an asset attached before, or instead of, the file', () => {
+    async function attachedAsset(outsider: boolean) {
+      const { owner, video } = await seedVersion();
+      await db.bunnyUpload.create({
+        data: {
+          videoId: GUID,
+          billedUserId: owner.id,
+          declaredSizeBytes: GIB,
+          reservationId: null,
+          outsider,
+        },
+      });
+      await createVideoAsset({
+        videoId: video.id,
+        billedUserId: owner.id,
+        kind: 'VIDEO',
+        provider: 'BUNNY',
+        providerVideoId: GUID,
+        sizeBytes: GIB,
+      });
+      // The row is billed in full either way.
+      vi.mocked(getUserBunnyStorageBytes).mockResolvedValueOnce(Number(GIB));
+      return owner;
+    }
 
-    expect('error' in (await reserve(owner.id, GIB, true))).toBe(true);
+    it('counts against the outsiders’ share while Bunny holds nothing for it', async () => {
+      const owner = await attachedAsset(true);
+      vi.mocked(getBunnyReportedBytesByVideo).mockResolvedValueOnce({});
+
+      const refused = await reserve(owner.id, GIB, true);
+
+      expect('error' in refused).toBe(true);
+      if ('error' in refused) {
+        expect((await refused.error.json()).error).toContain('Too many uploads are waiting');
+      }
+    });
+
+    it('counts only the part that is missing', async () => {
+      const owner = await attachedAsset(true);
+      vi.mocked(getBunnyReportedBytesByVideo).mockResolvedValueOnce({ [GUID]: Number(GIB) });
+
+      expect('reservationId' in (await reserve(owner.id, GIB, true))).toBe(true);
+    });
+
+    it('is not held against outsiders when somebody on the team opened the upload', async () => {
+      const owner = await attachedAsset(false);
+      vi.mocked(getBunnyReportedBytesByVideo).mockResolvedValueOnce({});
+
+      expect('reservationId' in (await reserve(owner.id, GIB, true))).toBe(true);
+    });
+
+    it('is left out when Bunny’s figures cannot be read', async () => {
+      const owner = await attachedAsset(true);
+      vi.mocked(getBunnyReportedBytesByVideo).mockResolvedValueOnce(null);
+
+      expect('reservationId' in (await reserve(owner.id, GIB, true))).toBe(true);
+    });
   });
 });

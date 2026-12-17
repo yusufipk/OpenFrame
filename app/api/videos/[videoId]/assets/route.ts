@@ -9,8 +9,10 @@ import { db } from '@/lib/db';
 import { readBunnyUploadGrant } from '@/lib/bunny-upload-token';
 import {
   BUNNY_UPLOAD_REJECTED_MESSAGE,
+  BunnyUploadRejectedError,
   billableBunnySize,
   checkBunnyUpload,
+  settleBunnySizeForAttach,
 } from '@/lib/bunny-upload-size';
 import { deriveGuestUploadContext, readGuestUploadGrant } from '@/lib/guest-upload-token';
 import { ensureGuestIdentityFromRequest, setGuestIdentityCookie } from '@/lib/guest-identity';
@@ -36,7 +38,12 @@ import {
 } from '@/lib/video-assets';
 import { logError } from '@/lib/logger';
 import { finalizeR2VideoUpload } from '@/lib/r2-video-finalize';
-import { isFreshAttachment } from '@/lib/upload-freshness';
+import {
+  isFreshAttachment,
+  consumeAttachments,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+} from '@/lib/upload-freshness';
 import {
   enforceStorageQuota,
   reserveStorageQuota,
@@ -604,6 +611,13 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       const current = await getVideoAssetAccessContext(request, context.video.id, 'COMMENT', tx);
       if (!current?.canUploadAssets || current.video.projectId !== context.video.projectId)
         throw new ContentError(403, 'Access changed. Refresh and try again.');
+      // Each upload backs one asset, so it is used up with the row below.
+      if (provider === VideoAssetProvider.R2_IMAGE || provider === VideoAssetProvider.R2_AUDIO) {
+        await consumeAttachments(tx, [sourceUrl]);
+      }
+      if (provider === VideoAssetProvider.BUNNY && providerVideoId) {
+        assetSizeBytes = await settleBunnySizeForAttach(tx, providerVideoId, assetSizeBytes);
+      }
       if (reservationId && reservationPurpose) {
         // Acquire the per-user advisory lock unconditionally so both the happy path
         // (valid reservation) and the fallback path (fake/expired reservation ID) are
@@ -728,11 +742,17 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
           })
         : (apiErrors.storageExceeded() as NextResponse);
     }
+    if (error instanceof BunnyUploadRejectedError) {
+      return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+    }
     await releaseStorageReservation(
       reservationId,
       reservationBilledUserId,
       reservationPurpose ?? undefined
     );
+    if (error instanceof UploadAlreadyAttachedError) {
+      return apiErrors.badRequest(UPLOAD_ALREADY_ATTACHED_MESSAGE);
+    }
     logError('Error creating video asset:', error);
     return apiErrors.internalError('Failed to create asset');
   }

@@ -58,15 +58,19 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     (body.guestName !== undefined &&
       (typeof body.guestName !== 'string' || body.guestName.length > 80)) ||
     (body.participantId !== undefined &&
-      (typeof body.participantId !== 'string' || body.participantId.length > 128))
+      (typeof body.participantId !== 'string' ||
+        body.participantId.length === 0 ||
+        body.participantId.length > 128))
   )
     return apiErrors.badRequest();
+  // Only a join names a seat to come back to. Anything else takes a new one.
+  const reconnectId =
+    body.action === 'join' && typeof body.participantId === 'string'
+      ? body.participantId
+      : undefined;
   // A join without a participant id takes a new seat, so it gets the tighter
   // of the two limits; coming back to a seat already held is cheap.
-  const limited = await rateLimit(
-    request,
-    typeof body.participantId === 'string' ? 'live-rejoin' : 'live-join'
-  );
+  const limited = await rateLimit(request, reconnectId ? 'live-rejoin' : 'live-join');
   if (limited) return limited;
   const viewer = await resolveLiveViewer(
     request,
@@ -81,12 +85,7 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
     const room =
       body.action === 'start'
         ? await startLiveRoom(videoId, body.versionId, viewer)
-        : await joinLiveRoom(
-            videoId,
-            body.versionId,
-            viewer,
-            typeof body.participantId === 'string' ? body.participantId : undefined
-          );
+        : await joinLiveRoom(videoId, body.versionId, viewer, reconnectId);
     const ticket = await issueLiveTicket(room.sessionId, room.participantId);
     await recordVideoActivity({
       name: body.action === 'start' ? 'LIVE_REVIEW_STARTED' : 'LIVE_REVIEW_JOINED',

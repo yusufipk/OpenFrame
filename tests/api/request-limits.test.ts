@@ -16,6 +16,7 @@ import { POST as createCommentRoute } from '@/app/api/versions/[versionId]/comme
 import { POST as importRoute } from '@/app/api/versions/[versionId]/comments/import/route';
 import { GET as exportRoute } from '@/app/api/versions/[versionId]/comments/export/route';
 import { PATCH as patchCommentRoute } from '@/app/api/comments/[commentId]/route';
+import { PATCH as patchVideoRoute } from '@/app/api/projects/[projectId]/videos/[videoId]/route';
 import { GET as billingRoute } from '@/app/api/billing/route';
 import { apiRequest, callRoute, readData, readError } from '../helpers/request';
 import { signedInAs, signedOut } from '../helpers/session';
@@ -201,6 +202,77 @@ describe('the size of one version’s thread', () => {
     expect(await readError(response)).toBe(VERSION_THREAD_FULL_MESSAGE);
     expect(await db.comment.count()).toBe(MAX_COMMENTS_PER_VERSION - 1);
   });
+
+  it('refuses an edit that would grow a full thread, and still takes one that shrinks it', async () => {
+    const scenario = await seedVersion();
+    await fillThread(
+      scenario.version.id,
+      MAX_COMMENT_CHARS_PER_VERSION / LONGEST_COMMENT,
+      LONGEST_COMMENT
+    );
+    const comment = await createComment({
+      versionId: scenario.version.id,
+      authorId: scenario.owner.id,
+      content: 'as posted',
+    });
+    signedInAs(scenario.owner);
+
+    const longer = await patch(comment.id, { content: 'as posted, and then some' });
+    const shorter = await patch(comment.id, { content: 'trimmed' });
+
+    expect(longer.status).toBe(400);
+    expect(await readError(longer)).toBe(VERSION_THREAD_FULL_MESSAGE);
+    expect(shorter.status).toBe(200);
+    expect((await db.comment.findUniqueOrThrow({ where: { id: comment.id } })).content).toBe(
+      'trimmed'
+    );
+  });
+});
+
+describe('renaming a video', () => {
+  function patchVideo(projectId: string, videoId: string, body: unknown) {
+    return callRoute(
+      patchVideoRoute,
+      apiRequest(`/api/projects/${projectId}/videos/${videoId}`, { method: 'PATCH', body }),
+      { projectId, videoId }
+    );
+  }
+
+  it('holds a new title and description to the lengths a new video is held to', async () => {
+    const { owner, project, video } = await seedVersion();
+    signedInAs(owner);
+
+    const longTitle = await patchVideo(project.id, video.id, { title: 'x'.repeat(201) });
+    const longDescription = await patchVideo(project.id, video.id, {
+      description: 'x'.repeat(5001),
+    });
+    const atLimit = await patchVideo(project.id, video.id, {
+      title: 'x'.repeat(200),
+      description: 'x'.repeat(5000),
+    });
+
+    expect(longTitle.status).toBe(400);
+    expect(await readError(longTitle)).toContain('200');
+    expect(longDescription.status).toBe(400);
+    expect(await readError(longDescription)).toContain('5000');
+    expect(atLimit.status).toBe(200);
+    expect((await db.video.findUniqueOrThrow({ where: { id: video.id } })).title).toHaveLength(200);
+  });
+
+  it('still reorders a video whose saved title is longer than the cap', async () => {
+    const { owner, project, video } = await seedVersion();
+    const savedTitle = 'x'.repeat(300);
+    await db.video.update({ where: { id: video.id }, data: { title: savedTitle } });
+    signedInAs(owner);
+
+    const response = await patchVideo(project.id, video.id, { title: savedTitle, position: 3 });
+
+    expect(response.status).toBe(200);
+    expect(await db.video.findUniqueOrThrow({ where: { id: video.id } })).toMatchObject({
+      title: savedTitle,
+      position: 3,
+    });
+  });
 });
 
 describe('exporting a thread', () => {
@@ -221,6 +293,28 @@ describe('exporting a thread', () => {
     expect(pdf.status).toBe(400);
     expect(await readError(pdf)).toContain('CSV');
     expect(csv.status).toBe(200);
+  });
+
+  it('counts the names drawn beside the comments, not only their text', async () => {
+    const scenario = await seedVersion();
+    await db.comment.createMany({
+      data: Array.from({ length: 4001 }, () => ({
+        versionId: scenario.version.id,
+        guestName: 'N'.repeat(100),
+        content: 'x',
+        timestamp: 1,
+      })),
+    });
+    signedInAs(scenario.owner);
+
+    const response = await callRoute(
+      exportRoute,
+      apiRequest(`/api/versions/${scenario.version.id}/comments/export?format=pdf`),
+      { versionId: scenario.version.id }
+    );
+
+    expect(response.status).toBe(400);
+    expect(await readError(response)).toContain('CSV');
   });
 
   it('still makes a PDF of an ordinary thread', async () => {

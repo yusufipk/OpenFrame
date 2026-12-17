@@ -503,6 +503,31 @@ describe('POST /api/auth/verify-email', () => {
     expect((await confirm({ token, password: PASSWORD })).status).toBe(200);
     expect((await confirm({ token, password: PASSWORD })).status).toBe(400);
   });
+
+  // The per-address limit does nothing against guesses spread over many
+  // addresses, so one link takes a fixed number of guesses whoever sends them.
+  it('stops taking password guesses for one link after ten, and leaves other links alone', async () => {
+    vi.stubEnv('DISABLE_RATE_LIMIT', 'false');
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
+    await createUser({ email: 'grace@example.com', emailVerified: null, password: PASSWORD });
+    const token = await createVerificationToken('ada@example.com');
+    const otherToken = await createVerificationToken('grace@example.com');
+
+    const guesses: number[] = [];
+    for (let n = 0; n < 10; n++) {
+      guesses.push((await confirm({ token, password: `guess number ${n}` })).status);
+    }
+    const afterTheCeiling = await confirm({ token, password: PASSWORD });
+
+    expect(guesses).toEqual(Array(10).fill(403));
+    expect(afterTheCeiling.status).toBe(429);
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+    expect((await confirm({ token: otherToken, password: PASSWORD })).status).toBe(200);
+  });
 });
 
 describe('POST /api/auth/verify-email/resend', () => {

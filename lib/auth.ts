@@ -22,16 +22,27 @@ import {
 // was not kept.
 export const DUMMY_PASSWORD_HASH = '$2b$12$h.iSsBkW04whrZGUoVNVnuz4fKaUnfbdwjudgjhMcs3I5r7i6kTqq';
 
-const SESSION_COOKIE_PATTERN = /^(?:__Secure-)?authjs\.session-token(?:\.\d+)?$/;
+// Auth.js reads every non-empty cookie whose name starts with its session cookie
+// name as a piece of the session, which is how it supports chunked cookies. The
+// same rule is used here, for both the plain and the `__Secure-` name: a narrower
+// match would leave a name this check skips and Auth.js still reads.
+const SESSION_COOKIE_PREFIXES = ['authjs.session-token', '__Secure-authjs.session-token'];
 
-async function readSessionCookieNames(): Promise<string[]> {
+export function isSessionCookie(cookie: { name: string; value: string }): boolean {
+  return (
+    cookie.value !== '' && SESSION_COOKIE_PREFIXES.some((prefix) => cookie.name.startsWith(prefix))
+  );
+}
+
+/** The session cookies on this request, or null when the request cannot be read. */
+async function readSessionCookieNames(): Promise<string[] | null> {
   try {
     return (await cookies())
       .getAll()
-      .map((cookie) => cookie.name)
-      .filter((name) => SESSION_COOKIE_PATTERN.test(name));
+      .filter(isSessionCookie)
+      .map((cookie) => cookie.name);
   } catch {
-    return [];
+    return null;
   }
 }
 
@@ -147,6 +158,9 @@ export const { handlers, signIn, signOut, auth } = NextAuth({
       if (account?.provider === 'credentials') return true;
 
       const sessionCookies = await readSessionCookieNames();
+      // Without the cookies there is no telling what Auth.js is about to read
+      // as the session, so nothing is let through on a guess.
+      if (sessionCookies === null) return '/login?error=Default';
       let sessionState: SessionCookieState = 'none';
       if (sessionCookies.length > 0) {
         sessionState = (await auth())?.user?.id ? 'live' : 'stale';

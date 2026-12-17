@@ -24,7 +24,12 @@ import {
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { parseCommentImageUrls } from '@/lib/comment-images';
 import { VERSION_THREAD_FULL_MESSAGE, versionThreadHasRoom } from '@/lib/comment-limits';
-import { isFreshAttachment } from '@/lib/upload-freshness';
+import {
+  consumeAttachments,
+  isFreshAttachment,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+} from '@/lib/upload-freshness';
 import { logError } from '@/lib/logger';
 import {
   reserveStorageQuota,
@@ -481,6 +486,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     // Use a transaction to create both the comment and any asset rows atomically.
     // Consume the reservation inside the transaction so quota is never double-counted.
     const result = await db.$transaction(async (tx) => {
+      // Each upload backs one attachment, so it is used up with the rows below.
+      await consumeAttachments(tx, [...attachedImageUrls, ...(voiceUrl ? [voiceUrl] : [])]);
       if (attachmentReservationId) {
         await tx.uploadReservation.deleteMany({
           where: {
@@ -666,6 +673,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       attachmentBilledUserId,
       UPLOAD_RESERVATION_PURPOSES.ATTACHMENT
     );
+    if (error instanceof UploadAlreadyAttachedError) {
+      return apiErrors.badRequest(UPLOAD_ALREADY_ATTACHED_MESSAGE);
+    }
     logError('Error creating comment:', error);
     return apiErrors.internalError('Failed to create comment');
   }

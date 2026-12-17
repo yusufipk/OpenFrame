@@ -2,6 +2,8 @@
 // one proves nothing about whose chat it is, so the id only becomes usable
 // once a code sent to that chat has been read back.
 
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { db } from '@/lib/db';
 import { GET, POST, PUT } from '@/app/api/settings/notifications/route';
@@ -171,6 +173,102 @@ describe('proving a Telegram chat', () => {
 
     expect(statuses).toEqual([200, 200, 200, 200, 200, 429]);
     expect(sent).toHaveLength(5);
+  });
+
+  it('limits how many codes one chat can be sent, whichever accounts ask', async () => {
+    vi.stubEnv('DISABLE_RATE_LIMIT', 'false');
+    const statuses: number[] = [];
+    for (let account = 0; account < 2; account++) {
+      signedInAs(await createUser());
+      for (let n = 0; n < 5; n++) {
+        statuses.push((await post({ channel: 'telegram', telegramChatId: CHAT })).status);
+      }
+    }
+    signedInAs(await createUser());
+
+    const eleventh = await post({ channel: 'telegram', telegramChatId: CHAT });
+    const anotherChat = await post({ channel: 'telegram', telegramChatId: OTHER_CHAT });
+
+    expect(statuses).toEqual(Array(10).fill(200));
+    expect(eleventh.status).toBe(429);
+    expect(anotherChat.status).toBe(200);
+    expect(sent.filter((message) => message.chat_id === CHAT)).toHaveLength(10);
+  });
+
+  it('counts guesses sent side by side one at a time', async () => {
+    const user = await createUser();
+    signedInAs(user);
+    await post({ channel: 'telegram', telegramChatId: CHAT });
+    const code = codeFrom(sent[0]);
+    const wrong = code === '000000' ? '000001' : '000000';
+
+    const responses = await Promise.all(
+      Array.from({ length: 12 }, () => post({ channel: 'telegram-verify', code: wrong }))
+    );
+
+    expect(responses.every((response) => response.status === 400)).toBe(true);
+    expect(
+      (await db.notificationSetting.findUniqueOrThrow({ where: { userId: user.id } }))
+        .telegramCodeAttempts
+    ).toBe(5);
+    expect((await post({ channel: 'telegram-verify', code })).status).toBe(400);
+  });
+
+  it('still takes the right code on the fifth guess', async () => {
+    signedInAs(await createUser());
+    await post({ channel: 'telegram', telegramChatId: CHAT });
+    const code = codeFrom(sent[0]);
+    const wrong = code === '000000' ? '000001' : '000000';
+
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await post({ channel: 'telegram-verify', code: wrong });
+    }
+
+    expect((await post({ channel: 'telegram-verify', code })).status).toBe(200);
+  });
+});
+
+// The test database is built from the schema, so the statement that carries
+// existing chats over is run here straight from the migration file.
+describe('chats saved before a code was required', () => {
+  it('carries over a chat that was switched on and named by one account only', async () => {
+    const [enabled, disabled, sharedA, sharedB, none] = await Promise.all(
+      Array.from({ length: 5 }, () => createUser())
+    );
+    await db.notificationSetting.createMany({
+      data: [
+        { userId: enabled.id, telegramChatId: '111', telegramEnabled: true },
+        { userId: disabled.id, telegramChatId: '222', telegramEnabled: false },
+        { userId: sharedA.id, telegramChatId: '333', telegramEnabled: true },
+        { userId: sharedB.id, telegramChatId: '333', telegramEnabled: false },
+        { userId: none.id, telegramChatId: null, telegramEnabled: false },
+      ],
+    });
+    const migration = readFileSync(
+      path.join(
+        process.cwd(),
+        'prisma/migrations/20261217140000_telegram_chat_verification/migration.sql'
+      ),
+      'utf8'
+    );
+
+    await db.$executeRawUnsafe(
+      migration.slice(migration.indexOf('UPDATE "notification_settings"'))
+    );
+
+    const verified = Object.fromEntries(
+      (await db.notificationSetting.findMany()).map((row) => [
+        row.userId,
+        row.telegramVerifiedChatId,
+      ])
+    );
+    expect(verified).toEqual({
+      [enabled.id]: '111',
+      [disabled.id]: null,
+      [sharedA.id]: null,
+      [sharedB.id]: null,
+      [none.id]: null,
+    });
   });
 });
 

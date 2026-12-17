@@ -373,8 +373,11 @@ export default function SettingsPage({
       });
       const data = await res.json();
       if (res.ok) {
-        setSettings(data.data.settings);
-        setTelegramChatId(data.data.settings.telegramChatId || '');
+        // Only the chat fields come from the server, so toggles changed on this
+        // page and not saved yet stay as they are.
+        const { telegramChatId: chatId, telegramVerifiedChatId } = data.data.settings;
+        setSettings((current) => ({ ...current, telegramChatId: chatId, telegramVerifiedChatId }));
+        setTelegramChatId(chatId || '');
         setTelegramCode('');
         setTelegramCodeSent(false);
         showMessage('success', data.data.message);

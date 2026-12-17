@@ -182,6 +182,13 @@ export async function POST(request: NextRequest) {
         if (!codeLimit.allowed) {
           return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
         }
+        const chatLimit = await checkRateLimit(
+          `telegram-code-chat:${telegramChatId}`,
+          'telegram-code-chat'
+        );
+        if (!chatLimit.allowed) {
+          return apiErrors.rateLimited('Too many codes requested. Try again in an hour.');
+        }
 
         const code = randomInt(0, 1_000_000).toString().padStart(6, '0');
         const pendingCode = {
@@ -261,24 +268,28 @@ export async function POST(request: NextRequest) {
         return apiErrors.badRequest('Enter the 6-digit code.');
       }
 
+      // The guess is counted before it is compared, in one statement, so guesses
+      // sent side by side cannot share a slot.
+      const counted = await db.notificationSetting.updateMany({
+        where: {
+          userId,
+          telegramCodeHash: { not: null },
+          telegramCodeChatId: { not: null },
+          telegramCodeExpiresAt: { gt: new Date() },
+          telegramCodeAttempts: { lt: TELEGRAM_CODE_MAX_ATTEMPTS },
+        },
+        data: { telegramCodeAttempts: { increment: 1 } },
+      });
+      if (counted.count !== 1) return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
+
       const pending = await db.notificationSetting.findUnique({ where: { userId } });
-      if (
-        !pending?.telegramCodeHash ||
-        !pending.telegramCodeChatId ||
-        !pending.telegramCodeExpiresAt ||
-        pending.telegramCodeExpiresAt < new Date() ||
-        pending.telegramCodeAttempts >= TELEGRAM_CODE_MAX_ATTEMPTS
-      ) {
+      if (!pending?.telegramCodeHash || !pending.telegramCodeChatId) {
         return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
       }
 
       const expected = Buffer.from(pending.telegramCodeHash, 'hex');
       const given = Buffer.from(hashTelegramCode(userId, code), 'hex');
       if (expected.length !== given.length || !timingSafeEqual(expected, given)) {
-        await db.notificationSetting.update({
-          where: { userId },
-          data: { telegramCodeAttempts: { increment: 1 } },
-        });
         return apiErrors.badRequest(TELEGRAM_CODE_REFUSAL);
       }
 
