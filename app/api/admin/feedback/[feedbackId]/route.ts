@@ -1,18 +1,12 @@
 import { NextRequest } from 'next/server';
-import { DeleteObjectCommand } from '@aws-sdk/client-s3';
 import { auth } from '@/lib/auth';
 import { db } from '@/lib/db';
 import { apiErrors, successResponse } from '@/lib/api-response';
 import { rateLimit } from '@/lib/rate-limit';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
+import { deleteMediaFilesBestEffort } from '@/lib/r2-cleanup';
 import { logError } from '@/lib/logger';
 
 type RouteParams = { params: Promise<{ feedbackId: string }> };
-
-function extractImageFilenameFromProxyUrl(url: string): string | null {
-  const match = url.match(/^\/api\/upload\/image\/([0-9a-f-]+\.[a-z0-9]+)$/i);
-  return match ? match[1] : null;
-}
 
 // DELETE /api/admin/feedback/[feedbackId]
 export async function DELETE(request: NextRequest, { params }: RouteParams) {
@@ -35,30 +29,9 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
             screenshots?: Array<{ url: string }>;
           } | null>;
           delete: (args: { where: { id: string } }) => Promise<{ id: string }>;
-          findFirst: (args: {
-            where: { screenshotUrl: string };
-            select: { id: true };
-          }) => Promise<{ id: string } | null>;
-        };
-        userFeedbackScreenshot?: {
-          findFirst: (args: {
-            where: { url: string };
-            select: { id: true };
-          }) => Promise<{ id: string } | null>;
         };
       }
     ).userFeedback;
-    const userFeedbackScreenshotDelegate = (
-      db as unknown as {
-        userFeedbackScreenshot?: {
-          findFirst: (args: {
-            where: { url: string };
-            select: { id: true };
-          }) => Promise<{ id: string } | null>;
-        };
-      }
-    ).userFeedbackScreenshot;
-
     if (!userFeedbackDelegate) {
       return apiErrors.internalError('Feedback model is not available yet');
     }
@@ -98,41 +71,11 @@ export async function DELETE(request: NextRequest, { params }: RouteParams) {
       where: { id: feedbackId },
     });
 
-    await Promise.all(
-      Array.from(mediaUrls).map(async (url) => {
-        const filename = extractImageFilenameFromProxyUrl(url);
-        if (!filename) return;
-
-        const [commentReferenced, feedbackReferenced, feedbackAttachmentReferenced] =
-          await Promise.all([
-            db.commentImage.findFirst({
-              where: { url },
-              select: { id: true },
-            }),
-            userFeedbackDelegate.findFirst({
-              where: { screenshotUrl: url },
-              select: { id: true },
-            }),
-            userFeedbackScreenshotDelegate
-              ? userFeedbackScreenshotDelegate.findFirst({
-                  where: { url },
-                  select: { id: true },
-                })
-              : Promise.resolve(null),
-          ]);
-
-        if (commentReferenced || feedbackReferenced || feedbackAttachmentReferenced) return;
-
-        await r2Client
-          .send(
-            new DeleteObjectCommand({
-              Bucket: R2_BUCKET_NAME,
-              Key: `images/${filename}`,
-            })
-          )
-          .catch(() => undefined);
-      })
-    );
+    // Screenshots share a prefix with every other image in the bucket. The
+    // helper leaves alone anything a comment, an asset, a version or another
+    // feedback entry still points at, so an entry that was made to name somebody
+    // else's image cannot take that image with it.
+    await deleteMediaFilesBestEffort([...mediaUrls]);
 
     return successResponse({ id: feedbackId });
   } catch (error) {

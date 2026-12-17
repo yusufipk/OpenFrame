@@ -31,7 +31,6 @@ const securityHeaders = [
 const remotePatterns: RemotePattern[] = [
   { protocol: 'https', hostname: 'img.youtube.com' },
   { protocol: 'https', hostname: 'i.ytimg.com' },
-  { protocol: 'https', hostname: 'images.unsplash.com' },
   { protocol: 'https', hostname: 'vz-thumbnail.b-cdn.net' },
   ...(bunnyCdnHostname ? [{ protocol: 'https' as const, hostname: bunnyCdnHostname }] : []),
 ];

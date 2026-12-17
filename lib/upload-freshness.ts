@@ -1,40 +1,49 @@
-import { HeadObjectCommand } from '@aws-sdk/client-s3';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
+import type { Prisma } from '@prisma/client';
+import {
+  consumeMediaUploads,
+  findAttachableUpload,
+  UNATTACHED_UPLOAD_TTL_MS,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+  type MediaUploadClaim,
+  type MediaUploadKind,
+} from '@/lib/media-uploads';
 
-/**
- * How long an uploaded file may sit in R2 before the row that would claim it has
- * to exist. Anything older is treated as an expired upload, so a URL cannot be
- * replayed later to attach a file the caller no longer has a right to.
- */
-export const UNATTACHED_UPLOAD_TTL_MS = 15 * 60 * 1000;
+export { UNATTACHED_UPLOAD_TTL_MS, UPLOAD_ALREADY_ATTACHED_MESSAGE, UploadAlreadyAttachedError };
 
 export type AttachmentCheck = { isFresh: boolean; sizeBytes: bigint };
 
+/** The caller and video an attachment is being added for. */
+export type AttachmentClaim = Omit<MediaUploadClaim, 'purpose'>;
+
 /**
- * Confirm an upload URL points at an object that was written just now, and
- * report its size so the caller can bill it against a quota.
+ * Confirm an upload URL points at a file this caller uploaded for this video a
+ * moment ago, and report its size so the caller can bill it against a quota.
+ *
+ * The age of the object used to be the whole check, which let anyone who had
+ * seen a fresh URL attach the file to a row of their own and then delete it.
  */
 export async function isFreshAttachment(
   url: string,
-  kind: 'audio' | 'image'
+  kind: MediaUploadKind,
+  claim: AttachmentClaim
 ): Promise<AttachmentCheck> {
   const prefix = kind === 'audio' ? '/api/upload/audio/' : '/api/upload/image/';
   if (!url.startsWith(prefix)) return { isFresh: false, sizeBytes: BigInt(0) };
 
-  const filename = url.slice(prefix.length);
-  const key = kind === 'audio' ? `voice/${filename}` : `images/${filename}`;
+  const upload = await findAttachableUpload(url, kind, { ...claim, purpose: 'attachment' });
+  if (!upload) return { isFresh: false, sizeBytes: BigInt(0) };
+  return { isFresh: true, sizeBytes: upload.sizeBytes };
+}
 
-  try {
-    const head = await r2Client.send(
-      new HeadObjectCommand({
-        Bucket: R2_BUCKET_NAME,
-        Key: key,
-      })
-    );
-    if (!head.LastModified) return { isFresh: false, sizeBytes: BigInt(0) };
-    const isFresh = Date.now() - head.LastModified.getTime() <= UNATTACHED_UPLOAD_TTL_MS;
-    return { isFresh, sizeBytes: BigInt(head.ContentLength ?? 0) };
-  } catch {
-    return { isFresh: false, sizeBytes: BigInt(0) };
-  }
+/**
+ * Uses up the uploads a request is attaching, inside the transaction that writes
+ * the rows for them. Throws `UploadAlreadyAttachedError` when one of them has
+ * been attached already, which rolls the whole attachment back.
+ */
+export async function consumeAttachments(
+  tx: Pick<Prisma.TransactionClient, 'mediaUpload'>,
+  urls: string[]
+): Promise<void> {
+  await consumeMediaUploads(tx, urls);
 }

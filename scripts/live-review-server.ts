@@ -2,11 +2,13 @@ import { timingSafeEqual } from 'node:crypto';
 import { Client } from 'pg';
 import { db } from '../lib/db';
 import { redeemLiveTicket } from '../lib/live-review/tickets';
-import { applyLiveStroke } from '../lib/live-review/strokes';
+import { applyLiveStroke, cleanLiveStroke } from '../lib/live-review/strokes';
 import { validateAnnotationStrokes } from '../lib/validation';
 import { PermissionScheduler, permissionCheckPhase } from '../lib/live-review/permission-scheduler';
 import {
   LIVE_MAX_MESSAGE_BYTES,
+  LIVE_MAX_PARTICIPANTS,
+  LIVE_MAX_SEATS_PER_VIEWER,
   LIVE_MAX_STROKE_POINTS,
   type LiveClientMessage,
   type LiveDrawingDelta,
@@ -23,6 +25,8 @@ type Permission = {
 };
 type SocketData = {
   participantId: string | null;
+  /** The account or guest identity behind the participant, once authenticated. */
+  viewerKey?: string | null;
   sessionId: string | null;
   authenticated: boolean;
   authenticating: boolean;
@@ -257,6 +261,17 @@ function enqueue(room: Room, task: () => Promise<void>, source?: Socket) {
 function participantRow(room: Room, id: string) {
   return room.snapshot.participants.find((item) => item.id === id);
 }
+/**
+ * Marks a participant whose socket was turned away as no longer seated. Its
+ * ticket has been redeemed, which the join endpoint reads as a seat taken, and
+ * the browser comes straight back for another ticket. Left alone, that seat
+ * would be counted for as long as the browser kept trying.
+ */
+async function releaseSeat(participantId: string) {
+  await db.liveReviewParticipant
+    .update({ where: { id: participantId }, data: { lastSeenAt: new Date(0) } })
+    .catch(() => undefined);
+}
 async function authSocket(socket: Socket, ticket: string) {
   const claim = await redeemLiveTicket(ticket);
   if (!claim) {
@@ -287,9 +302,27 @@ async function authSocket(socket: Socket, ticket: string) {
     return;
   }
   const previous = room.sockets.get(participant.id);
-  if (!previous && room.sockets.size >= 10) {
+  if (!previous && room.sockets.size >= LIVE_MAX_PARTICIPANTS) {
+    await releaseSeat(participant.id);
     socket.close(1008, 'Room full');
     return;
+  }
+  // The join endpoint counts seats before it hands out a ticket, but a ticket is
+  // not a seat until its socket is here. This is where one viewer is kept from
+  // holding more of the room than their share, however the tickets were collected.
+  const viewerKey = participant.userId
+    ? `user:${participant.userId}`
+    : participant.guestIdentityId
+      ? `guest:${participant.guestIdentityId}`
+      : null;
+  if (!previous && viewerKey) {
+    let held = 0;
+    for (const other of room.sockets.values()) if (other.data.viewerKey === viewerKey) held++;
+    if (held >= LIVE_MAX_SEATS_PER_VIEWER) {
+      await releaseSeat(participant.id);
+      socket.close(1008, 'Too many connections');
+      return;
+    }
   }
   cancelEmptyClose(room);
   room.sockets.set(participant.id, socket);
@@ -299,6 +332,7 @@ async function authSocket(socket: Socket, ticket: string) {
     authenticated: true,
     sessionId: claim.sessionId,
     participantId: participant.id,
+    viewerKey,
     authenticating: false,
     lastSeen: Date.now(),
   };
@@ -570,14 +604,15 @@ async function handle(socket: Socket, input: LiveClientMessage) {
       error(socket, 'FORBIDDEN', strokeValid ? input.stroke.id : undefined);
       return;
     }
-    const previous = room.snapshot.strokes.find((stroke) => stroke.id === input.stroke.id);
+    const stroke = cleanLiveStroke(input.stroke);
+    const previous = room.snapshot.strokes.find((existing) => existing.id === stroke.id);
     const fromIndex = previous?.points.length ?? 0;
-    const change = applyLiveStroke(room.snapshot.strokes, input.stroke, participantId);
+    const change = applyLiveStroke(room.snapshot.strokes, stroke, participantId);
     if (change !== 'updated') {
-      error(socket, change === 'stale' ? 'STALE_STROKE' : 'CANVAS_LIMIT', input.stroke.id);
+      error(socket, change === 'stale' ? 'STALE_STROKE' : 'CANVAS_LIMIT', stroke.id);
       return;
     }
-    if (previous && fromIndex === input.stroke.points.length) return;
+    if (previous && fromIndex === stroke.points.length) return;
     const baseRevision = room.snapshot.revision++;
     publishDrawing(room, {
       type: 'stroke-delta',
@@ -588,13 +623,13 @@ async function handle(socket: Socket, input: LiveClientMessage) {
       revision: room.snapshot.revision,
       serverTime: Date.now(),
       stroke: {
-        id: input.stroke.id,
+        id: stroke.id,
         participantId,
-        color: input.stroke.color,
-        width: input.stroke.width,
+        color: stroke.color,
+        width: stroke.width,
       },
       fromIndex,
-      points: input.stroke.points.slice(fromIndex),
+      points: stroke.points.slice(fromIndex),
     });
     return;
   }

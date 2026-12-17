@@ -98,7 +98,6 @@ export function buildContentSecurityPolicy(): string {
     'blob:',
     'https://img.youtube.com',
     'https://i.ytimg.com',
-    'https://images.unsplash.com',
     'https://vz-thumbnail.b-cdn.net',
     cdnOrigin,
   ].filter(Boolean);

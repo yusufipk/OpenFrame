@@ -45,12 +45,20 @@ export async function POST(request: NextRequest) {
       return apiErrors.badRequest('Choose a different password.');
     }
 
-    // Only one request can replace the hash that was verified above.
-    const result = await db.user.updateMany({
-      where: { id, password: user.password },
-      data: { password: await bcrypt.hash(next, 12), sessionVersion: { increment: 1 } },
+    const nextHash = await bcrypt.hash(next, 12);
+    const changed = await db.$transaction(async (tx) => {
+      // Only one request can replace the hash that was verified above.
+      const result = await tx.user.updateMany({
+        where: { id, password: user.password },
+        data: { password: nextHash, sessionVersion: { increment: 1 } },
+      });
+      if (!result.count) return false;
+      // A password change is how an account is taken back, so everything that
+      // can act for it without the password goes with the old sessions.
+      await tx.apiToken.deleteMany({ where: { userId: id } });
+      return true;
     });
-    if (!result.count) return apiErrors.conflict('Password already changed. Sign in again.');
+    if (!changed) return apiErrors.conflict('Password already changed. Sign in again.');
     return successResponse({ changed: true });
   } catch (error) {
     // Database errors can include query parameters. Keep credentials out of logs.

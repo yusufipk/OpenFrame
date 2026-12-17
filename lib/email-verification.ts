@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'crypto';
+import bcrypt from 'bcryptjs';
 import { db } from '@/lib/db';
 import nodemailer from 'nodemailer';
 import {
@@ -73,34 +74,59 @@ export async function createVerificationToken(email: string): Promise<string> {
   return token;
 }
 
+export type VerificationOutcome =
+  | { status: 'verified'; email: string }
+  | { status: 'invalid' }
+  | { status: 'wrong_password' };
+
 /**
  * Consume a verification token: hash the raw token, look it up, mark the user
  * email as verified, and delete the DB record atomically.
- * Returns the user's email on success, or null on any failure (invalid, expired,
- * already verified, or deleted account).
+ *
+ * The link alone is not enough. Whoever opens it also has to give the password
+ * the account was signed up with, so an account created with somebody else's
+ * address cannot be activated by that person, or by a mail scanner, following
+ * the link. A wrong password leaves the token in place for another try.
  */
-export async function consumeVerificationToken(token: string): Promise<string | null> {
+export async function consumeVerificationToken(
+  token: string,
+  password: string
+): Promise<VerificationOutcome> {
   const tokenHash = hashToken(token);
   const record = await db.verificationToken.findUnique({ where: { token: tokenHash } });
 
-  if (!record) return null;
+  if (!record) return { status: 'invalid' };
   if (record.expires < new Date()) {
     await db.verificationToken.delete({ where: { token: tokenHash } }).catch(() => null);
-    return null;
+    return { status: 'invalid' };
   }
 
-  // Atomically mark email as verified and delete the token
+  const pending = await db.user.findUnique({
+    where: { email: record.identifier },
+    select: { password: true, emailVerified: true },
+  });
+  if (!pending?.password || pending.emailVerified) {
+    await db.verificationToken.delete({ where: { token: tokenHash } }).catch(() => null);
+    return { status: 'invalid' };
+  }
+  if (!(await bcrypt.compare(password, pending.password))) {
+    return { status: 'wrong_password' };
+  }
+
+  // Atomically mark email as verified and delete the token. Matching on the hash
+  // that was just checked keeps a signup that replaced this one in the meantime
+  // from being activated with the old password.
   const [user] = await db.$transaction([
     db.user.updateMany({
-      where: { email: record.identifier, emailVerified: null },
+      where: { email: record.identifier, emailVerified: null, password: pending.password },
       data: { emailVerified: new Date() },
     }),
-    db.verificationToken.delete({ where: { token: tokenHash } }),
+    db.verificationToken.deleteMany({ where: { token: tokenHash } }),
   ]);
 
   // count === 0 means the user was already verified or has been deleted.
-  // Return null so a replayed/stale token never produces a misleading success redirect.
-  if (user.count === 0) return null;
+  // A replayed or stale token never produces a misleading success.
+  if (user.count === 0) return { status: 'invalid' };
 
   // This is where the free trial begins: a proven address, before any card and
   // before Stripe is involved at all. count > 0 above means this call is the one
@@ -123,7 +149,7 @@ export async function consumeVerificationToken(token: string): Promise<string | 
     await startCardlessTrialOnSignup(verified.id);
   }
 
-  return record.identifier;
+  return { status: 'verified', email: record.identifier };
 }
 
 // ---------------------------------------------------------------------------
@@ -161,7 +187,7 @@ export async function sendVerificationEmail(
   // `next` survives the round-trip so an invited user lands back on the invitation
   // (and from there on the shared project) instead of a generic login page.
   const nextParam = options?.next ? `&next=${encodeURIComponent(options.next)}` : '';
-  const verifyUrl = `${baseUrl}/api/auth/verify-email?token=${encodeURIComponent(token)}${nextParam}`;
+  const verifyUrl = `${baseUrl}/verify-email/confirm?token=${encodeURIComponent(token)}${nextParam}`;
   const from = process.env.SMTP_FROM || process.env.EMAIL_FROM || 'OpenFrame <info@open-frame.net>';
 
   const html = brandedEmailTemplate(
@@ -173,7 +199,7 @@ export async function sendVerificationEmail(
             ${emailRow('Expires in', `${TOKEN_EXPIRY_HOURS} hours`)}
           </table>
           <p style="margin:0 0 20px;font-size:14px;color:${EMAIL_COLORS.textSecondary};line-height:1.6;">
-            Click the button below to verify your email address and activate your OpenFrame account.
+            Click the button below and enter your password to activate your OpenFrame account.
             If you did not create an account, you can safely ignore this email.
           </p>
           ${emailButton('Verify Email Address  →', verifyUrl)}
@@ -187,11 +213,53 @@ export async function sendVerificationEmail(
   try {
     await transporter.sendMail({
       from,
-      to: email,
+      // An address object is used as given; a bare string is parsed as a list.
+      to: { name: '', address: email },
       subject: 'Verify your OpenFrame email address',
       html,
     });
   } catch (err) {
     logError('Failed to send verification email:', err);
+  }
+}
+
+/**
+ * Tells the owner of an address that somebody tried to sign up with it.
+ *
+ * The signup form answers the same way whether or not the address already has
+ * an account, so this mail is how the real owner finds out which it was.
+ */
+export async function sendAccountExistsEmail(email: string): Promise<void> {
+  const transporter = createTransport();
+  const baseUrl = process.env.NEXTAUTH_URL;
+  if (!transporter || !baseUrl) return;
+
+  const from = process.env.SMTP_FROM || process.env.EMAIL_FROM || 'OpenFrame <info@open-frame.net>';
+  const html = brandedEmailTemplate(
+    `
+        <tr>${emailHeading('✉', 'You already have an account')}</tr>
+        <tr><td style="padding:20px;">
+          <table cellpadding="0" cellspacing="0" style="width:100%;margin-bottom:20px;">
+            ${emailRow('Account', email, true)}
+          </table>
+          <p style="margin:0 0 20px;font-size:14px;color:${EMAIL_COLORS.textSecondary};line-height:1.6;">
+            Someone tried to sign up for OpenFrame with this address. It already has an account,
+            so nothing was changed. If this was you, sign in instead.
+          </p>
+          ${emailButton('Sign in  →', `${baseUrl}/login`)}
+        </td></tr>
+        `,
+    { footerText: 'If this was not you, you can ignore this email.' }
+  );
+
+  try {
+    await transporter.sendMail({
+      from,
+      to: { name: '', address: email },
+      subject: 'You already have an OpenFrame account',
+      html,
+    });
+  } catch (err) {
+    logError('Failed to send account notice email:', err);
   }
 }

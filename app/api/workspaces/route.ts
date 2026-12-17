@@ -100,6 +100,16 @@ async function handlePost(request: NextRequest) {
     if (!name || typeof name !== 'string' || name.trim().length === 0) {
       return apiErrors.badRequest('Workspace name is required');
     }
+    if (name.trim().length > 100) {
+      return apiErrors.badRequest('Workspace name must be 100 characters or less');
+    }
+    if (
+      description !== undefined &&
+      description !== null &&
+      (typeof description !== 'string' || description.trim().length > 1000)
+    ) {
+      return apiErrors.badRequest('Description must be 1000 characters or less');
+    }
 
     // Generate slug
     const baseSlug = name

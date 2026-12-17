@@ -382,12 +382,28 @@ describe('isSafeAppRelativePath', () => {
     `/api/upload/audio/${UUID}.webm`,
     `/api/upload/video/${UUID}.mp4`,
     '/placeholder-video-thumbnail.png',
-  ])('accepts %s', (path) => {
-    expect(isSafeAppRelativePath(path)).toBe(true);
+  ])('accepts %s when upload paths are allowed', (path) => {
+    expect(isSafeAppRelativePath(path, { allowUploadPaths: true })).toBe(true);
   });
 
   it('accepts an uppercase extension because the pattern is case-insensitive', () => {
-    expect(isSafeAppRelativePath(`/api/upload/image/${UUID}.PNG`)).toBe(true);
+    expect(isSafeAppRelativePath(`/api/upload/image/${UUID}.PNG`, { allowUploadPaths: true })).toBe(
+      true
+    );
+  });
+
+  // A stored upload path is a reference to a file. Unless the caller derives the
+  // value itself, accepting one lets a row point at somebody else's upload.
+  it.each([
+    `/api/upload/image/${UUID}.png`,
+    `/api/upload/audio/${UUID}.webm`,
+    `/api/upload/video/${UUID}.mp4`,
+  ])('refuses %s by default', (path) => {
+    expect(isSafeAppRelativePath(path)).toBe(false);
+  });
+
+  it('accepts only the placeholder by default', () => {
+    expect(isSafeAppRelativePath('/placeholder-video-thumbnail.png')).toBe(true);
   });
 
   it.each([
@@ -407,7 +423,7 @@ describe('isSafeAppRelativePath', () => {
     ['an unrelated app route', '/api/projects'],
     ['an empty string', ''],
   ])('rejects %s', (_label, path) => {
-    expect(isSafeAppRelativePath(path)).toBe(false);
+    expect(isSafeAppRelativePath(path, { allowUploadPaths: true })).toBe(false);
   });
 });
 
@@ -420,8 +436,22 @@ describe('validateOptionalUrlOrAppPath', () => {
     expect(validateOptionalUrlOrAppPath(value)).toBeNull();
   });
 
-  it('accepts a safe upload proxy path', () => {
-    expect(validateOptionalUrlOrAppPath(`/api/upload/image/${UUID}.png`)).toBeNull();
+  it('accepts a safe upload proxy path where the caller allows them', () => {
+    expect(
+      validateOptionalUrlOrAppPath(`/api/upload/image/${UUID}.png`, 'Thumbnail', {
+        allowUploadPaths: true,
+      })
+    ).toBeNull();
+  });
+
+  it('refuses an upload proxy path by default', () => {
+    expect(validateOptionalUrlOrAppPath(`/api/upload/image/${UUID}.png`, 'Thumbnail')).toBe(
+      'Thumbnail must be a valid HTTP or HTTPS URL'
+    );
+  });
+
+  it('accepts the placeholder thumbnail', () => {
+    expect(validateOptionalUrlOrAppPath('/placeholder-video-thumbnail.png')).toBeNull();
   });
 
   it('accepts an absolute https URL', () => {

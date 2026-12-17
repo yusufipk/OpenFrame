@@ -124,6 +124,16 @@ async function handlePost(request: NextRequest) {
     if (!name || typeof name !== 'string' || name.trim().length === 0) {
       return apiErrors.badRequest('Project name is required');
     }
+    if (name.trim().length > 100) {
+      return apiErrors.badRequest('Project name must be 100 characters or less');
+    }
+    if (
+      description !== undefined &&
+      description !== null &&
+      (typeof description !== 'string' || description.trim().length > 1000)
+    ) {
+      return apiErrors.badRequest('Description must be 1000 characters or less');
+    }
 
     if (!workspaceId || typeof workspaceId !== 'string') {
       return apiErrors.badRequest(

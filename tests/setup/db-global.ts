@@ -51,6 +51,9 @@ const MIGRATIONS_DIR = path.join(REPO_ROOT, 'prisma', 'migrations');
  * else is a plain table/column/enum addition that db push derives on its own.
  */
 const REVIEWED_MIGRATIONS = [
+  '20261217140000_telegram_chat_verification', // columns only; the UPDATE carries enabled chats over
+  '20261217130000_bunny_upload_ledger',
+  '20261217120000_media_uploads',
   '20261215200000_password_session_version',
   '20261215195500_share_thumbnails',
   '20261215143000_review_copy_requested',

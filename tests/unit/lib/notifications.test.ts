@@ -15,7 +15,7 @@ const mail = vi.hoisted(() => {
   const sendMail = vi.fn<
     (message: {
       from: string;
-      to: string;
+      to: { name: string; address: string };
       subject: string;
       html: string;
     }) => Promise<{ messageId: string }>
@@ -36,6 +36,7 @@ function settingsRow(overrides: {
   emailEnabled?: boolean;
   telegramEnabled?: boolean;
   telegramChatId?: string | null;
+  telegramVerifiedChatId?: string | null;
   timezone?: string;
   onNewVideo?: boolean;
   onNewVersion?: boolean;
@@ -49,6 +50,13 @@ function settingsRow(overrides: {
     emailEnabled: overrides.emailEnabled ?? true,
     telegramEnabled: overrides.telegramEnabled ?? true,
     telegramChatId: overrides.telegramChatId === undefined ? 'chat-1' : overrides.telegramChatId,
+    // Verified by default: the chat a row sends to is the one that read a code back.
+    telegramVerifiedChatId:
+      overrides.telegramVerifiedChatId === undefined
+        ? overrides.telegramChatId === undefined
+          ? 'chat-1'
+          : overrides.telegramChatId
+        : overrides.telegramVerifiedChatId,
     timezone: overrides.timezone ?? 'UTC',
     onNewVideo: overrides.onNewVideo ?? true,
     onNewVersion: overrides.onNewVersion ?? true,
@@ -145,7 +153,10 @@ function telegramPayload(index = 0): Record<string, unknown> {
 }
 
 function sentMail(index = 0): { from: string; to: string; subject: string; html: string } {
-  return mail.sendMail.mock.calls[index][0];
+  // The recipient goes out as an address object, never as a string nodemailer would parse.
+  const message = mail.sendMail.mock.calls[index][0];
+  expect(message.to.name).toBe('');
+  return { ...message, to: message.to.address };
 }
 
 beforeEach(() => {
@@ -240,6 +251,22 @@ describe('per-user event settings', () => {
 
     expect(mail.sendMail).toHaveBeenCalledTimes(1);
     expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('never messages a Telegram chat that has not been verified', async () => {
+    recipients(
+      settingsRow({ telegramChatId: 'chat-typed-in', telegramVerifiedChatId: null }),
+      settingsRow({
+        userId: 'user-2',
+        telegramChatId: 'chat-changed',
+        telegramVerifiedChatId: 'chat-old',
+      })
+    );
+
+    await notifyUsers(['user-1', 'user-2'], VIDEO_EVENT);
+
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(mail.sendMail).toHaveBeenCalledTimes(2);
   });
 
   it('turning off one event type leaves the others alone', async () => {
@@ -344,7 +371,7 @@ describe('one failing recipient does not stop the rest', () => {
   it('keeps delivering after a recipient whose email send rejects', async () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
     mail.sendMail.mockImplementation(async (message) => {
-      if (message.to === 'user-1@example.com') throw new Error('mailbox full');
+      if (message.to.address === 'user-1@example.com') throw new Error('mailbox full');
       return { messageId: 'ok' };
     });
     recipients(settingsRow({ userId: 'user-1' }), settingsRow({ userId: 'user-2' }));

@@ -1456,6 +1456,28 @@ describe('POST /api/billing/checkout', () => {
     );
   });
 
+  // Left unset, the methods on offer are whatever the Stripe dashboard has
+  // switched on, including ones that settle days after access is granted.
+  it('offers card payment only', async () => {
+    const user = await createUser({ stripeCustomerId: 'cus_checkout_methods' });
+    const stripe = fakeStripe(
+      { ...user, stripeSubscriptionId: 'sub_none', stripeCustomerId: 'cus_checkout_methods' },
+      []
+    );
+    stripe.state.subscription.status = 'canceled';
+    signedInAs(user);
+
+    const response = await callRoute(
+      checkoutRoute,
+      apiRequest('/api/billing/checkout', { headers: ORIGIN, body: {} })
+    );
+
+    expect(response.status).toBe(200);
+    expect(stripe.checkoutCreate).toHaveBeenCalledWith(
+      expect.objectContaining({ payment_method_types: ['card'] })
+    );
+  });
+
   it('asks Checkout for an optional tax ID, the full address and leave to update the customer', async () => {
     const user = await createUser({ stripeCustomerId: 'cus_checkout_tax' });
     const stripe = fakeStripe(

@@ -52,6 +52,18 @@ describe('isValidEmailAddress', () => {
     ['a null byte', 'user\u0000@example.com'],
     ['a delete character', 'user\u007f@example.com'],
     ['an empty local part', '@b.co'],
+    // Each of these reads as more than one address, or as a name in front of a
+    // different address, once it lands in a To header.
+    ['a comma', 'a@x.co,b@example.com'],
+    ['a comma in the local part', 'a,b@example.com'],
+    ['a semicolon', 'a;b@example.com'],
+    ['a colon', 'group:a@example.com'],
+    ['an angle bracket', 'a<b@example.com'],
+    ['a closing angle bracket', 'victim>@example.com'],
+    ['a parenthesis', 'a(comment)@example.com'],
+    ['a square bracket', 'a@[10.0.0.1].example.com'],
+    ['a quote', '"quoted"@example.com'],
+    ['a backslash', 'a\\b@example.com'],
   ])('rejects %s', (_label, email) => {
     expect(isValidEmailAddress(email)).toBe(false);
   });

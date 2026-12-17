@@ -23,7 +23,13 @@ import {
 } from '@/lib/video-assets';
 import { validateAnnotationStrokes } from '@/lib/validation';
 import { parseCommentImageUrls } from '@/lib/comment-images';
-import { isFreshAttachment } from '@/lib/upload-freshness';
+import { VERSION_THREAD_FULL_MESSAGE, versionThreadHasRoom } from '@/lib/comment-limits';
+import {
+  consumeAttachments,
+  isFreshAttachment,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+} from '@/lib/upload-freshness';
 import { logError } from '@/lib/logger';
 import {
   reserveStorageQuota,
@@ -369,6 +375,11 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     if (guestName !== undefined && guestName !== null && String(guestName).length > 100) {
       return apiErrors.badRequest('Guest name must be 100 characters or fewer');
     }
+
+    const incomingChars = typeof content === 'string' ? content.length : 0;
+    if (!(await versionThreadHasRoom(versionId, 1, incomingChars))) {
+      return apiErrors.badRequest(VERSION_THREAD_FULL_MESSAGE);
+    }
     let normalizedGuestEmail: string | null = null;
     if (guestEmail !== undefined && guestEmail !== null) {
       normalizedGuestEmail = normalizeEmail(String(guestEmail));
@@ -425,9 +436,17 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     if (voiceUrl && !SAFE_AUDIO_PATH.test(voiceUrl)) {
       return apiErrors.badRequest('Voice URL must reference an uploaded audio file');
     }
+    const guestIdentity = isGuest ? ensureGuestIdentityFromRequest(request) : null;
+    // An attachment has to be a file this caller uploaded for this video. Seeing
+    // its URL, which every viewer of the video does, is not enough to attach it.
+    const attachmentClaim = {
+      videoId: version.video.id,
+      userId: session?.user?.id ?? null,
+      guestIdentityId: guestIdentity?.identityId ?? null,
+    };
     let voiceSizeBytes = BigInt(0);
     if (voiceUrl) {
-      const voiceCheck = await isFreshAttachment(voiceUrl, 'audio');
+      const voiceCheck = await isFreshAttachment(voiceUrl, 'audio', attachmentClaim);
       if (!voiceCheck.isFresh) {
         return apiErrors.badRequest('Voice upload expired. Please upload again.');
       }
@@ -437,14 +456,15 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     // The uploads happened in parallel, so check them the same way rather than
     // paying one R2 round trip per screenshot.
     const imageChecks = await Promise.all(
-      attachedImageUrls.map(async (url) => ({ url, ...(await isFreshAttachment(url, 'image')) }))
+      attachedImageUrls.map(async (url) => ({
+        url,
+        ...(await isFreshAttachment(url, 'image', attachmentClaim)),
+      }))
     );
     if (imageChecks.some((check) => !check.isFresh)) {
       return apiErrors.badRequest('Image upload expired. Please upload again.');
     }
     const imageSizeBytes = imageChecks.reduce((total, check) => total + check.sizeBytes, BigInt(0));
-
-    const guestIdentity = isGuest ? ensureGuestIdentityFromRequest(request) : null;
 
     // Enforce per-workspace storage quota for any R2 attachments on this comment.
     // Uses the advisory-locked reservation path so concurrent comment submissions
@@ -466,6 +486,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     // Use a transaction to create both the comment and any asset rows atomically.
     // Consume the reservation inside the transaction so quota is never double-counted.
     const result = await db.$transaction(async (tx) => {
+      // Each upload backs one attachment, so it is used up with the rows below.
+      await consumeAttachments(tx, [...attachedImageUrls, ...(voiceUrl ? [voiceUrl] : [])]);
       if (attachmentReservationId) {
         await tx.uploadReservation.deleteMany({
           where: {
@@ -651,6 +673,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       attachmentBilledUserId,
       UPLOAD_RESERVATION_PURPOSES.ATTACHMENT
     );
+    if (error instanceof UploadAlreadyAttachedError) {
+      return apiErrors.badRequest(UPLOAD_ALREADY_ATTACHED_MESSAGE);
+    }
     logError('Error creating comment:', error);
     return apiErrors.internalError('Failed to create comment');
   }

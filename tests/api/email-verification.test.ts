@@ -17,7 +17,7 @@ import {
   isEmailVerificationEnabled,
   sendVerificationEmail,
 } from '@/lib/email-verification';
-import { GET as verifyEmail } from '@/app/api/auth/verify-email/route';
+import { GET as verifyEmail, POST as confirmEmail } from '@/app/api/auth/verify-email/route';
 import { POST as resendVerification } from '@/app/api/auth/verify-email/resend/route';
 import { apiRequest, callRoute, readData, readError } from '../helpers/request';
 import { mailTo, sentMail } from '../helpers/mail';
@@ -25,6 +25,14 @@ import { addWorkspaceMember, createInvitation, createUser, seedProject } from '.
 
 const TWO_HOURS_MS = 2 * 60 * 60 * 1000;
 const MINUTE_MS = 60 * 1000;
+
+const PASSWORD = 'correct horse battery staple';
+
+/** The address on success and null otherwise, for the tests that only care which. */
+async function consume(token: string, password = PASSWORD): Promise<string | null> {
+  const outcome = await consumeVerificationToken(token, password);
+  return outcome.status === 'verified' ? outcome.email : null;
+}
 
 const RESEND_MESSAGE =
   'If that email has an unverified account, a new verification link has been sent.';
@@ -64,15 +72,19 @@ describe('createVerificationToken', () => {
   });
 
   it('replaces the previous token for the address, so the older link stops working', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const first = await createVerificationToken('ada@example.com');
     const second = await createVerificationToken('ada@example.com');
 
     expect(second).not.toBe(first);
     expect(await db.verificationToken.count()).toBe(1);
-    expect(await consumeVerificationToken(first)).toBeNull();
+    expect(await consume(first)).toBeNull();
     expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
-    expect(await consumeVerificationToken(second)).toBe('ada@example.com');
+    expect(await consume(second)).toBe('ada@example.com');
   });
 
   it('leaves tokens for other addresses alone', async () => {
@@ -86,10 +98,14 @@ describe('createVerificationToken', () => {
 
 describe('consumeVerificationToken', () => {
   it('verifies the account and clears the token', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
 
-    expect(await consumeVerificationToken(token)).toBe('ada@example.com');
+    expect(await consume(token)).toBe('ada@example.com');
 
     expect(
       (await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified
@@ -103,12 +119,13 @@ describe('consumeVerificationToken', () => {
     const user = await createUser({
       email: 'ada@example.com',
       emailVerified: null,
+      password: PASSWORD,
       trialEndsAt: null,
       billingTrialConsumedAt: null,
     });
     const token = await createVerificationToken('ada@example.com');
 
-    await consumeVerificationToken(token);
+    await consume(token);
 
     const verified = await db.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(verified.billingTrialConsumedAt).toBeInstanceOf(Date);
@@ -127,13 +144,14 @@ describe('consumeVerificationToken', () => {
     const user = await createUser({
       email: 'ada@example.com',
       emailVerified: null,
+      password: PASSWORD,
       trialEndsAt: null,
       billingTrialConsumedAt: null,
     });
     await addWorkspaceMember({ workspaceId: host.workspace.id, userId: user.id });
     const token = await createVerificationToken('ada@example.com');
 
-    await consumeVerificationToken(token);
+    await consume(token);
 
     const verified = await db.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(verified.emailVerified).toBeInstanceOf(Date);
@@ -148,6 +166,7 @@ describe('consumeVerificationToken', () => {
     const user = await createUser({
       email: 'ada@example.com',
       emailVerified: null,
+      password: PASSWORD,
       trialEndsAt: null,
       billingTrialConsumedAt: null,
     });
@@ -159,7 +178,7 @@ describe('consumeVerificationToken', () => {
     });
     const token = await createVerificationToken('ada@example.com');
 
-    await consumeVerificationToken(token);
+    await consume(token);
 
     const verified = await db.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(verified.trialEndsAt).toBeNull();
@@ -172,12 +191,13 @@ describe('consumeVerificationToken', () => {
     const user = await createUser({
       email: 'ada@example.com',
       emailVerified: null,
+      password: PASSWORD,
       trialEndsAt,
       billingTrialConsumedAt: consumedAt,
     });
     const token = await createVerificationToken('ada@example.com');
 
-    await consumeVerificationToken(token);
+    await consume(token);
 
     const verified = await db.user.findUniqueOrThrow({ where: { id: user.id } });
     expect(verified.trialEndsAt).toEqual(trialEndsAt);
@@ -185,12 +205,16 @@ describe('consumeVerificationToken', () => {
   });
 
   it('refuses a replayed token and keeps the original verification timestamp', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
-    await consumeVerificationToken(token);
+    await consume(token);
     const verifiedAt = (await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified;
 
-    expect(await consumeVerificationToken(token)).toBeNull();
+    expect(await consume(token)).toBeNull();
 
     expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toEqual(
       verifiedAt
@@ -198,11 +222,15 @@ describe('consumeVerificationToken', () => {
   });
 
   it('refuses an expired token, verifies nobody, and deletes the row', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
     await expireToken(sha256(token));
 
-    expect(await consumeVerificationToken(token)).toBeNull();
+    expect(await consume(token)).toBeNull();
 
     expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
     expect(await db.verificationToken.count()).toBe(0);
@@ -211,25 +239,57 @@ describe('consumeVerificationToken', () => {
   // Whoever reads the database sees the digest. Presenting it back must not
   // verify anything, and must not burn the live token either.
   it('refuses the stored digest offered as if it were the token', async () => {
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
     const token = await createVerificationToken('ada@example.com');
     const stored = (await db.verificationToken.findFirstOrThrow()).token;
 
-    expect(await consumeVerificationToken(stored)).toBeNull();
+    expect(await consume(stored)).toBeNull();
 
-    expect(await consumeVerificationToken(token)).toBe('ada@example.com');
+    expect(await consume(token)).toBe('ada@example.com');
+  });
+
+  // The link reaches whoever owns the mailbox, and a scanner before them. Only
+  // the person who chose the password can turn it into an account.
+  it('refuses the wrong password and leaves the token usable', async () => {
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
+    const token = await createVerificationToken('ada@example.com');
+
+    expect(await consumeVerificationToken(token, 'not the password')).toEqual({
+      status: 'wrong_password',
+    });
+
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+    expect(await db.verificationToken.count()).toBe(1);
+    expect(await consume(token)).toBe('ada@example.com');
+  });
+
+  it('refuses an account that has no password to check', async () => {
+    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+    const token = await createVerificationToken('ada@example.com');
+
+    expect(await consume(token)).toBeNull();
+
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
   });
 
   it('refuses a token nobody was ever issued', async () => {
-    expect(await consumeVerificationToken('f'.repeat(64))).toBeNull();
+    expect(await consume('f'.repeat(64))).toBeNull();
   });
 
   it('refuses a token for an account that is already verified, and clears it', async () => {
     const verifiedAt = new Date(Date.now() - 60 * MINUTE_MS);
-    const user = await createUser({ email: 'ada@example.com', emailVerified: verifiedAt });
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: verifiedAt,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
 
-    expect(await consumeVerificationToken(token)).toBeNull();
+    expect(await consume(token)).toBeNull();
 
     expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toEqual(
       verifiedAt
@@ -240,7 +300,7 @@ describe('consumeVerificationToken', () => {
   it('refuses a token whose account no longer exists', async () => {
     const token = await createVerificationToken('deleted@example.com');
 
-    expect(await consumeVerificationToken(token)).toBeNull();
+    expect(await consume(token)).toBeNull();
   });
 });
 
@@ -268,9 +328,7 @@ describe('sendVerificationEmail', () => {
     const mails = mailTo('ada@example.com');
     expect(mails).toHaveLength(1);
     expect(mails[0].subject).toBe('Verify your OpenFrame email address');
-    expect(mails[0].html).toContain(
-      `https://app.example.test/api/auth/verify-email?token=${token}`
-    );
+    expect(mails[0].html).toContain(`https://app.example.test/verify-email/confirm?token=${token}`);
   });
 
   it('escapes a token that carries query syntax', async () => {
@@ -279,7 +337,7 @@ describe('sendVerificationEmail', () => {
     await sendVerificationEmail('ada@example.com', 'a b&c');
 
     expect(mailTo('ada@example.com')[0].html).toContain(
-      'https://app.example.test/api/auth/verify-email?token=a%20b%26c'
+      'https://app.example.test/verify-email/confirm?token=a%20b%26c'
     );
   });
 
@@ -317,67 +375,158 @@ describe('sendVerificationEmail', () => {
   });
 });
 
-// The route is anonymous by design: the token in the query string is the only
-// credential, so there is no forbidden case to test, only good and bad tokens.
+// Opening the link is not a credential check. Mail scanners follow links, so
+// the GET forwards to the confirmation page and changes nothing.
 describe('GET /api/auth/verify-email', () => {
-  function verifyRequest(token: string) {
-    return apiRequest('/api/auth/verify-email', { searchParams: { token } });
+  function verifyRequest(token: string, next?: string) {
+    return apiRequest('/api/auth/verify-email', { searchParams: { token, next } });
   }
 
-  it('verifies the account and sends the visitor to the login page', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+  it('forwards to the confirmation page without verifying or spending the token', async () => {
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
 
     const response = await callRoute(verifyEmail, verifyRequest(token));
 
-    expect(response.headers.get('location')).toBe('http://localhost:3000/login?verified=true');
+    expect(response.headers.get('location')).toBe(
+      `http://localhost:3000/verify-email/confirm?token=${token}`
+    );
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+    expect(await db.verificationToken.count()).toBe(1);
+  });
+
+  it('carries a safe destination along and drops an outside one', async () => {
+    const token = 'a'.repeat(64);
+
+    const kept = await callRoute(verifyEmail, verifyRequest(token, '/invitations/accept?token=x'));
+    const dropped = await callRoute(verifyEmail, verifyRequest(token, 'https://evil.example/'));
+
+    expect(kept.headers.get('location')).toBe(
+      `http://localhost:3000/verify-email/confirm?token=${token}&next=${encodeURIComponent('/invitations/accept?token=x')}`
+    );
+    expect(dropped.headers.get('location')).toBe(
+      `http://localhost:3000/verify-email/confirm?token=${token}`
+    );
+  });
+
+  // A raw token is 64 hex characters. Anything else is rejected before it can
+  // reach the page.
+  it.each([['short'], ['g'.repeat(64)], ['A'.repeat(64)], ['']])(
+    'rejects the malformed token %j',
+    async (token) => {
+      const response = await callRoute(verifyEmail, verifyRequest(token));
+
+      expect(response.headers.get('location')).toBe(
+        'http://localhost:3000/login?error=InvalidVerificationToken'
+      );
+    }
+  );
+});
+
+describe('POST /api/auth/verify-email', () => {
+  function confirm(body: unknown, origin = 'http://localhost:3000') {
+    return callRoute(
+      confirmEmail,
+      apiRequest('/api/auth/verify-email', { body, headers: { origin } })
+    );
+  }
+
+  it('verifies the account for the token and its password', async () => {
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
+    const token = await createVerificationToken('ada@example.com');
+
+    const response = await confirm({ token, password: PASSWORD });
+
+    expect(response.status).toBe(200);
+    expect(await readData(response)).toEqual({ verified: true, email: 'ada@example.com' });
     expect(
       (await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified
     ).toBeInstanceOf(Date);
     expect(await db.verificationToken.count()).toBe(0);
   });
 
-  // A raw token is 64 hex characters. Anything else is rejected before it can
-  // reach the database, which is what keeps enumeration cheap for us and not
-  // for the attacker.
-  it.each([['short'], ['g'.repeat(64)], ['A'.repeat(64)], ['']])(
-    'rejects the malformed token %j without touching the stored one',
-    async (token) => {
-      await createUser({ email: 'ada@example.com', emailVerified: null });
-      await createVerificationToken('ada@example.com');
-
-      const response = await callRoute(verifyEmail, verifyRequest(token));
-
-      expect(response.headers.get('location')).toBe(
-        'http://localhost:3000/login?error=InvalidVerificationToken'
-      );
-      expect(await db.verificationToken.count()).toBe(1);
-    }
-  );
-
-  it('rejects an expired token and leaves the account unverified', async () => {
-    const user = await createUser({ email: 'ada@example.com', emailVerified: null });
+  it('refuses the wrong password with 403 and verifies nobody', async () => {
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
     const token = await createVerificationToken('ada@example.com');
-    await expireToken(sha256(token));
 
-    const response = await callRoute(verifyEmail, verifyRequest(token));
+    const response = await confirm({ token, password: 'somebody else chose this' });
 
-    expect(response.headers.get('location')).toBe(
-      'http://localhost:3000/login?error=InvalidVerificationToken'
-    );
+    expect(response.status).toBe(403);
     expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+    expect(await db.verificationToken.count()).toBe(1);
   });
 
-  it('rejects a replayed token', async () => {
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+  it('refuses a request from another origin', async () => {
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
     const token = await createVerificationToken('ada@example.com');
-    await callRoute(verifyEmail, verifyRequest(token));
 
-    const response = await callRoute(verifyEmail, verifyRequest(token));
+    const response = await confirm({ token, password: PASSWORD }, 'https://evil.example');
 
-    expect(response.headers.get('location')).toBe(
-      'http://localhost:3000/login?error=InvalidVerificationToken'
-    );
+    expect(response.status).toBe(403);
+    expect(await db.verificationToken.count()).toBe(1);
+  });
+
+  it.each([
+    [{}],
+    [{ token: 'short', password: PASSWORD }],
+    [{ token: 'a'.repeat(64) }],
+    [{ token: 'a'.repeat(64), password: 'x'.repeat(129) }],
+  ])('rejects %j with 400', async (body) => {
+    expect((await confirm(body)).status).toBe(400);
+  });
+
+  it('rejects an expired token and a replayed one', async () => {
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
+    const expired = await createVerificationToken('ada@example.com');
+    await expireToken(sha256(expired));
+
+    expect((await confirm({ token: expired, password: PASSWORD })).status).toBe(400);
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+
+    const token = await createVerificationToken('ada@example.com');
+    expect((await confirm({ token, password: PASSWORD })).status).toBe(200);
+    expect((await confirm({ token, password: PASSWORD })).status).toBe(400);
+  });
+
+  // The per-address limit does nothing against guesses spread over many
+  // addresses, so one link takes a fixed number of guesses whoever sends them.
+  it('stops taking password guesses for one link after ten, and leaves other links alone', async () => {
+    vi.stubEnv('DISABLE_RATE_LIMIT', 'false');
+    const user = await createUser({
+      email: 'ada@example.com',
+      emailVerified: null,
+      password: PASSWORD,
+    });
+    await createUser({ email: 'grace@example.com', emailVerified: null, password: PASSWORD });
+    const token = await createVerificationToken('ada@example.com');
+    const otherToken = await createVerificationToken('grace@example.com');
+
+    const guesses: number[] = [];
+    for (let n = 0; n < 10; n++) {
+      guesses.push((await confirm({ token, password: `guess number ${n}` })).status);
+    }
+    const afterTheCeiling = await confirm({ token, password: PASSWORD });
+
+    expect(guesses).toEqual(Array(10).fill(403));
+    expect(afterTheCeiling.status).toBe(429);
+    expect((await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified).toBeNull();
+    expect((await confirm({ token: otherToken, password: PASSWORD })).status).toBe(200);
   });
 });
 
@@ -387,7 +536,7 @@ describe('POST /api/auth/verify-email/resend', () => {
   }
 
   it('issues a fresh token to an unverified account and kills the previous link', async () => {
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
     const firstToken = await createVerificationToken('ada@example.com');
 
     const response = await callRoute(
@@ -404,11 +553,11 @@ describe('POST /api/auth/verify-email/resend', () => {
     expect(mailedToken).not.toBe(firstToken);
     // The mailed token is the raw one and the row still holds only a digest.
     expect((await db.verificationToken.findFirstOrThrow()).token).toBe(sha256(mailedToken!));
-    expect(await consumeVerificationToken(firstToken)).toBeNull();
+    expect(await consume(firstToken)).toBeNull();
   });
 
   it('normalizes the address before looking the account up', async () => {
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
 
     const response = await callRoute(
       resendVerification,
@@ -422,7 +571,7 @@ describe('POST /api/auth/verify-email/resend', () => {
   // The endpoint is unauthenticated, so a different answer for a known address
   // would turn it into an account-existence oracle.
   it('answers an unknown address exactly as it answers a real one, and mails nothing', async () => {
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
 
     const known = await callRoute(resendVerification, resendRequest({ email: 'ada@example.com' }));
     const unknown = await callRoute(
@@ -466,7 +615,7 @@ describe('POST /api/auth/verify-email/resend', () => {
     vi.stubEnv('SMTP_HOST', '');
     vi.stubEnv('SMTP_USER', '');
     vi.stubEnv('SMTP_PASSWORD', '');
-    await createUser({ email: 'ada@example.com', emailVerified: null });
+    await createUser({ email: 'ada@example.com', emailVerified: null, password: PASSWORD });
 
     const response = await callRoute(
       resendVerification,

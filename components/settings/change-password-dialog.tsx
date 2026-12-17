@@ -79,7 +79,9 @@ export function ChangePasswordDialog() {
       <DialogContent showCloseButton={!saving}>
         <DialogHeader>
           <DialogTitle>Change password</DialogTitle>
-          <DialogDescription>You’ll sign out on all devices.</DialogDescription>
+          <DialogDescription>
+            You’ll sign out on all devices and your API tokens will be removed.
+          </DialogDescription>
         </DialogHeader>
         <form className="grid gap-4" method="post" onSubmit={submit}>
           <div className="grid gap-2">

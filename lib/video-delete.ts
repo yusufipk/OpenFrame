@@ -92,7 +92,9 @@ export async function deleteProjectVideosWithCleanup(
   // repeatable, and a second attempt cleans up whatever the first one could not.
   const [bunnyCleanupResult, r2CleanupResult] = await Promise.all([
     cleanupBunnyStreamVideosBestEffort(bunnyRefs, signal),
-    deleteMediaFilesBestEffort(mediaUrls, signal),
+    // The rows of these videos still exist at this point, so they are named as
+    // the ones whose references do not count.
+    deleteMediaFilesBestEffort(mediaUrls, signal, { ignoreVideoIds: uniqueVideoIds }),
   ]);
 
   const cleanupInput = {

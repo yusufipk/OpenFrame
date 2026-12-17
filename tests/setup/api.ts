@@ -170,6 +170,8 @@ vi.mock('@/lib/admin-stats', async (importOriginal) => {
     ...actual,
     getCachedUserBunnyStorage: vi.fn(async () => ({}) as Record<string, number>),
     getUserBunnyStorageBytes: vi.fn(async () => 0),
+    // Unavailable by default, which the quota reads as nothing unbacked.
+    getBunnyReportedBytesByVideo: vi.fn(async () => null as Record<string, number> | null),
   };
 });
 

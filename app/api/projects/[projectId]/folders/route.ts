@@ -27,6 +27,7 @@ import {
   sendInvitationEmail,
 } from '@/lib/invitations';
 import { isValidEmailAddress, normalizeEmail } from '@/lib/email-validation';
+import { cancelContentInvitations, contentLostWithFolderGrant } from '@/lib/member-revocation';
 import { logError } from '@/lib/logger';
 import {
   checkEditorAddition,
@@ -115,6 +116,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     const folderId = contentId(body.folderId);
     const videoId = contentId(body.videoId);
     const action = body.action;
+    // Invitations send mail to an address the caller chose, so they are held to
+    // the same hourly ceiling as workspace and project invitations.
+    if (action === 'invite') {
+      const inviteLimited = await rateLimit(request, 'invite-member');
+      if (inviteLimited) return inviteLimited;
+    }
     // An action this map does not know is refused below anyway; asking for
     // `manage` keeps a token from learning anything more than a browser would.
     const requiredScopes = Object.prototype.hasOwnProperty.call(FOLDER_ACTION_SCOPES, action)
@@ -230,9 +237,33 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (action === 'revokeMember') {
         const memberId = contentId(body.memberId);
         if (!memberId) throw new ContentError(400, 'Member required');
+        const removed = videoId
+          ? await tx.videoMember.findFirst({
+              where: { id: memberId, videoId },
+              select: { userId: true },
+            })
+          : await tx.projectFolderMember.findFirst({
+              where: { id: memberId, folderId: folderId! },
+              select: { userId: true },
+            });
         if (videoId) await tx.videoMember.deleteMany({ where: { id: memberId, videoId } });
         else
           await tx.projectFolderMember.deleteMany({ where: { id: memberId, folderId: folderId! } });
+        if (removed) {
+          // Invitations outlive the grant that let the person send them, and one
+          // waiting for the person would give the grant straight back. Both are
+          // withdrawn on the content the grant reached and the person can no
+          // longer manage.
+          const lost = videoId
+            ? {
+                folderIds: [],
+                videoIds: (await checkVideoAccess(videoId, removed.userId, tx))?.canEdit
+                  ? []
+                  : [videoId],
+              }
+            : await contentLostWithFolderGrant(tx, removed.userId, projectId, folderId!);
+          await cancelContentInvitations(tx, removed.userId, { projectId, ...lost });
+        }
         return { removed: true };
       }
       if (action === 'revokeInvitation') {

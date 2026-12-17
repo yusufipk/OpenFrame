@@ -11,6 +11,13 @@ import { notifyProjectTeam } from '@/lib/notifications';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { readBunnyUploadGrant } from '@/lib/bunny-upload-token';
 import {
+  BUNNY_UPLOAD_REJECTED_MESSAGE,
+  BunnyUploadRejectedError,
+  billableBunnySize,
+  checkBunnyUpload,
+  settleBunnySizeForAttach,
+} from '@/lib/bunny-upload-size';
+import {
   canonicalBunnyThumbnailUrl,
   isBunnyCdnUrl,
   withSignedThumbnail,
@@ -136,6 +143,16 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     if (!title || !videoUrl) {
       return apiErrors.badRequest('Title and video URL are required');
     }
+    if (typeof title !== 'string' || title.trim().length > 200) {
+      return apiErrors.badRequest('Title must be 200 characters or less');
+    }
+    if (
+      description !== undefined &&
+      description !== null &&
+      (typeof description !== 'string' || description.length > 5000)
+    ) {
+      return apiErrors.badRequest('Description must be 5000 characters or less');
+    }
 
     const normalizedProviderIdEarly =
       typeof providerId === 'string' && providerId.trim()
@@ -157,7 +174,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       }
     }
 
-    const thumbnailUrlError = validateOptionalUrlOrAppPath(thumbnailUrl, 'Thumbnail URL');
+    // An R2 upload sends back the thumbnail path its session handed out, and the
+    // row is written from the session, not from this value. For every other
+    // provider the value is stored, so it has to be an outside URL.
+    const thumbnailUrlError = validateOptionalUrlOrAppPath(thumbnailUrl, 'Thumbnail URL', {
+      allowUploadPaths: normalizedProviderIdEarly === 'r2',
+    });
     if (thumbnailUrlError) {
       return apiErrors.badRequest(thumbnailUrlError);
     }
@@ -220,7 +242,11 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       // See the versions route: Bunny reports no size at all until it has
       // finished encoding, so the size the upload was admitted on is what the
       // account is charged until a real figure arrives.
-      versionSizeBytes = grant.declaredSizeBytes ?? BigInt(0);
+      const sizeCheck = await checkBunnyUpload(normalizedVideoId);
+      if (sizeCheck.verdict === 'rejected') {
+        return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+      }
+      versionSizeBytes = billableBunnySize(grant.declaredSizeBytes, sizeCheck);
       bunnyReservation = grant.reservationId;
     } else if (normalizedProviderId === 'r2') {
       const normalizedObjectKey = typeof objectKey === 'string' ? objectKey.trim() : '';
@@ -310,6 +336,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
 
       // Released in the transaction that records the size, so the bytes are never
       // counted twice and never counted zero times.
+      if (normalizedProviderId === 'bunny') {
+        versionSizeBytes = await settleBunnySizeForAttach(tx, normalizedVideoId, versionSizeBytes);
+      }
       if (bunnyReservation) {
         await tx.uploadReservation.deleteMany({
           where: {
@@ -392,6 +421,9 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     if (error instanceof ContentError) return apiErrors.forbidden(error.message);
+    if (error instanceof BunnyUploadRejectedError) {
+      return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+    }
     logError('Error creating video:', error);
     return apiErrors.internalError('Failed to create video');
   }

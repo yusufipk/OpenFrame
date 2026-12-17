@@ -310,6 +310,21 @@ export async function getUserBunnyStorageBytes(userId: string): Promise<number> 
   }
 }
 
+/**
+ * What Bunny reports holding for each video, by guid, or null when its figures
+ * are unavailable. The quota reads this before it takes its lock, because a
+ * cache miss here is an HTTP call.
+ */
+export async function getBunnyReportedBytesByVideo(): Promise<Record<string, number> | null> {
+  try {
+    const bunnyStats = await getCachedBunnyStorageStats();
+    return bunnyStats.totalBytes < 0 ? null : bunnyStats.byVideoId;
+  } catch (err) {
+    logError('Failed to read Bunny storage figures:', err);
+    return null;
+  }
+}
+
 export const getCachedUserBunnyStorage = unstable_cache(
   async () => {
     const perUserStorage: Record<string, number> = {};

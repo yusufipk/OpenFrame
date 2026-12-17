@@ -6,7 +6,7 @@ import {
   getConfiguredMaxVideoUploadBytes,
   isStripeFeatureEnabled,
 } from '@/lib/feature-flags';
-import { getUserBunnyStorageBytes } from '@/lib/admin-stats';
+import { getBunnyReportedBytesByVideo, getUserBunnyStorageBytes } from '@/lib/admin-stats';
 import { isPaidTier } from '@/lib/billing';
 import {
   PLAN_DEFINITIONS,
@@ -19,7 +19,7 @@ import {
   isFoundingAccount,
 } from '@/lib/billing-plans';
 import { formatSizeLimit } from '@/lib/upload-size';
-import type { BillingInterval, BillingPlan } from '@prisma/client';
+import type { BillingInterval, BillingPlan, Prisma } from '@prisma/client';
 
 /** Solo's base storage, which is also what every account had before the two plans. */
 export const PLAN_STORAGE_LIMIT_BYTES = PLAN_DEFINITIONS.SOLO.baseStorageBytes;
@@ -238,6 +238,56 @@ export type UploadReservationPurpose =
 
 // Sentinel error thrown inside a Prisma transaction to signal quota exceeded
 class QuotaExceededError extends Error {}
+// Thrown when uploaders who cannot manage the video already hold their share.
+class OutsiderShareExceededError extends Error {}
+
+/**
+ * The part of an account's free storage that uploaders without manage rights
+ * (guests on a share link, commenters) may have pending at once. Their holds are
+ * written against the owner's quota on a declared size alone, so without a
+ * ceiling a link holder could keep the owner from uploading at all.
+ */
+const OUTSIDER_SHARE_DIVISOR = BigInt(2);
+
+/**
+ * Declared bytes that Bunny holds nothing for, on assets attached from uploads
+ * opened by people who cannot manage the video.
+ *
+ * An asset row is charged at its declared size until Bunny reports more, and a
+ * row can be attached without the file ever being sent. This is what such rows
+ * charge beyond what exists, and it counts against the share those uploaders may
+ * have pending. Read through `tx` under the quota lock, so an upload being turned
+ * from a hold into an asset is counted as one or the other and never as neither.
+ * Zero when Bunny's figures are unavailable, so an outage there does not shut
+ * guests out.
+ */
+async function getUnbackedOutsiderBunnyBytes(
+  tx: Prisma.TransactionClient,
+  userId: string,
+  reportedByVideo: Record<string, number> | null
+): Promise<bigint> {
+  if (!reportedByVideo) return BigInt(0);
+  const assets = await tx.$queryRaw<Array<{ videoId: string; sizeBytes: bigint }>>`
+    SELECT va."providerVideoId" AS "videoId", MAX(va.size_bytes)::bigint AS "sizeBytes"
+    FROM video_assets va
+    INNER JOIN bunny_uploads bu ON bu."videoId" = va."providerVideoId"
+    WHERE va."billedUserId" = ${userId}
+      AND va.provider = 'BUNNY'
+      AND bu."outsider" = true
+    GROUP BY va."providerVideoId"
+  `;
+  let total = BigInt(0);
+  for (const asset of assets) {
+    const reported = BigInt(Math.max(0, Math.floor(reportedByVideo[asset.videoId] || 0)));
+    if (asset.sizeBytes > reported) total += asset.sizeBytes - reported;
+  }
+  return total;
+}
+
+export interface ReserveStorageOptions {
+  /** The uploader cannot manage the video's assets. */
+  outsider?: boolean;
+}
 
 /**
  * Returns total bytes used by a given billed user across R2 (image + audio),
@@ -358,20 +408,23 @@ export async function reserveStorageQuota(
   purpose: UploadReservationPurpose,
   reservationTtlMs: number = RESERVATION_TTL_MS,
   /** Who is uploading, when it may be someone other than the billed user; null for a guest. */
-  actorUserId?: string | null
+  actorUserId?: string | null,
+  options: ReserveStorageOptions = {}
 ): Promise<{ reservationId: string | null } | { error: NextResponse }> {
   if (!isStripeFeatureEnabled()) {
     return { reservationId: null };
   }
 
   const expiresAt = new Date(Date.now() + reservationTtlMs);
+  const outsider = options.outsider === true;
 
   // Fetch Bunny storage and the account's ceiling BEFORE entering the transaction,
   // to avoid holding the advisory lock during a potentially slow/failing HTTP call
   // on cache miss or an extra round trip to Postgres.
-  const [bunnyUserBytes, storage] = await Promise.all([
+  const [bunnyUserBytes, storage, reportedByVideo] = await Promise.all([
     getUserBunnyStorageBytes(userId),
     getStorageContextForUser(userId),
+    outsider ? getBunnyReportedBytesByVideo() : Promise.resolve(null),
   ]);
   const bunnyBytes = BigInt(bunnyUserBytes);
 
@@ -427,8 +480,31 @@ export async function reserveStorageQuota(
         throw new QuotaExceededError();
       }
 
+      if (outsider) {
+        const [outsiderRow] = await tx.$queryRaw<[{ total: bigint }]>`
+          SELECT COALESCE(SUM("sizeBytes"), 0)::bigint AS total
+          FROM upload_reservations
+          WHERE "billedUserId" = ${userId}
+            AND "expiresAt" > NOW()
+            AND "outsider" = true
+        `;
+        // What outsiders already have pending: live holds, plus assets they
+        // attached that Bunny holds less for than was declared. Both are inside
+        // totalUsed, so adding them back gives the room there would be without them.
+        const unbackedOutsiderBytes = await getUnbackedOutsiderBunnyBytes(
+          tx,
+          userId,
+          reportedByVideo
+        );
+        const pending = (outsiderRow?.total ?? BigInt(0)) + unbackedOutsiderBytes;
+        const openBytes = storage.limitBytes - totalUsed + pending;
+        if ((pending + incomingSizeBytes) * OUTSIDER_SHARE_DIVISOR > openBytes) {
+          throw new OutsiderShareExceededError();
+        }
+      }
+
       const reservation = await tx.uploadReservation.create({
-        data: { billedUserId: userId, sizeBytes: incomingSizeBytes, expiresAt, purpose },
+        data: { billedUserId: userId, sizeBytes: incomingSizeBytes, expiresAt, purpose, outsider },
         select: { id: true },
       });
 
@@ -442,6 +518,13 @@ export async function reserveStorageQuota(
         error: storageExceededResponse(storage, {
           uploaderIsBilled: actorUserId === undefined || actorUserId === userId,
         }),
+      };
+    }
+    if (e instanceof OutsiderShareExceededError) {
+      return {
+        error: apiErrors.storageExceededAskOwner(
+          'Too many uploads are waiting on this workspace. Try again in a few minutes.'
+        ) as NextResponse,
       };
     }
     throw e;

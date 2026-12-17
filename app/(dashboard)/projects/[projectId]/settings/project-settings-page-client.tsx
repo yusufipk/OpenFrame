@@ -47,7 +47,7 @@ const visibilityOptions: {
   {
     value: 'PRIVATE',
     label: 'Private',
-    description: 'Only you can access this project',
+    description: 'Only workspace members and project members can access',
     icon: <Lock className="h-5 w-5" />,
   },
   {

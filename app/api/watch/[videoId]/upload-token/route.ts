@@ -14,6 +14,7 @@ import {
   type GuestUploadIntent,
 } from '@/lib/guest-upload-token';
 import { logError } from '@/lib/logger';
+import { ensureGuestIdentityFromRequest, setGuestIdentityCookie } from '@/lib/guest-identity';
 
 type RouteParams = { params: Promise<{ videoId: string }> };
 
@@ -102,6 +103,13 @@ export async function POST(request: NextRequest, { params }: RouteParams) {
       intent,
       expiresInSeconds: guestUploadTokenTtlSeconds,
     });
+    // Uploads are tied to the guest identity. Several files go up in parallel,
+    // so the cookie is issued here, before the first of them, rather than by
+    // whichever upload happens to answer last.
+    const guestIdentity = ensureGuestIdentityFromRequest(request);
+    if (guestIdentity.shouldSetCookie) {
+      setGuestIdentityCookie(response, guestIdentity.identityId);
+    }
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     logError('Error issuing guest upload token:', error);

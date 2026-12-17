@@ -14,6 +14,7 @@ import { logError } from '@/lib/logger';
 import {
   createVerificationToken,
   isEmailVerificationEnabled,
+  sendAccountExistsEmail,
   sendVerificationEmail,
   warnIfTrialsSkipVerification,
 } from '@/lib/email-verification';
@@ -25,6 +26,9 @@ import {
 import { startCardlessTrialOnSignup } from '@/lib/billing';
 import { recordSignupCompleted } from '@/lib/analytics/signup';
 import { readRequestVisitor } from '@/lib/analytics/visitor';
+
+const VERIFICATION_PENDING_MESSAGE =
+  'Account created. Please check your email to verify your address before signing in.';
 
 export async function POST(request: NextRequest) {
   try {
@@ -107,45 +111,137 @@ export async function POST(request: NextRequest) {
       return apiErrors.badRequest('Password must be between 8 and 128 characters');
     }
 
-    // Check if email already exists
-    const existingUser = await db.user.findUnique({
-      where: { email: normalizedEmail },
-    });
-
-    if (existingUser) {
-      return apiErrors.conflict('An account with this email already exists');
+    // The same per-address ceiling whether or not the address has an account,
+    // so it cannot be used to tell the two apart.
+    const addressLimit = await checkRateLimit(
+      `register-address:${normalizedEmail}`,
+      'register-address'
+    );
+    if (!addressLimit.allowed) {
+      return apiErrors.rateLimited('Too many registration attempts. Please try again later.');
     }
 
-    // Hash password
+    // Hashed before the lookup so every outcome below costs the same work.
     const hashedPassword = await bcrypt.hash(password, 12);
 
     // If SMTP is not configured, auto-verify the email so users aren't locked out
     const emailVerificationRequired = isEmailVerificationEnabled();
 
-    // Create user
-    const user = await db.user.create({
-      data: {
-        name: name.trim(),
-        email: normalizedEmail,
-        password: hashedPassword,
-        emailVerified: emailVerificationRequired ? null : new Date(),
-      },
+    const existingUser = await db.user.findUnique({
+      where: { email: normalizedEmail },
       select: {
         id: true,
         name: true,
-        email: true,
-        createdAt: true,
+        emailVerified: true,
+        password: true,
+        _count: { select: { accounts: true } },
       },
     });
 
-    if (validatedInvitationToken) {
-      const result = await acceptInvitationTokenForUser({
-        token: validatedInvitationToken,
-        userId: user.id,
-        email: normalizedEmail,
+    // A signup that never proved its address does not own it. The next person
+    // to sign up with that address takes the pending row over: without this,
+    // filling in the form once with somebody else's address would keep them
+    // out for good.
+    const replacesPendingSignup =
+      existingUser !== null &&
+      emailVerificationRequired &&
+      existingUser.emailVerified === null &&
+      existingUser.password !== null &&
+      existingUser._count.accounts === 0;
+
+    // With mail available the form does not say whether the address is taken.
+    // Its owner is told by mail, and the caller sees the usual answer, rate
+    // limit headers included.
+    const answerForExistingAccount = async () => {
+      await sendAccountExistsEmail(normalizedEmail);
+      const response = successResponse(
+        {
+          message: VERIFICATION_PENDING_MESSAGE,
+          user: { name: name.trim(), email: normalizedEmail },
+          emailVerificationRequired: true,
+        },
+        201
+      );
+      Object.entries(rateLimitHeaders(rateLimit, RATE_LIMIT_CONFIGS.register.maxRequests)).forEach(
+        ([key, value]) => response.headers.set(key, value)
+      );
+      return withCacheControl(response, 'private, no-store');
+    };
+
+    if (existingUser && !replacesPendingSignup) {
+      if (!emailVerificationRequired) {
+        return apiErrors.conflict('An account with this email already exists');
+      }
+      return answerForExistingAccount();
+    }
+
+    let user: { id: string; name: string | null; email: string | null; createdAt?: Date };
+    if (replacesPendingSignup) {
+      // Conditional on the row still being the unverified signup that was read:
+      // its owner may have verified it since, and a verified account must never
+      // have its password replaced from this form.
+      const replaced = await db.user.updateMany({
+        where: {
+          id: existingUser.id,
+          emailVerified: null,
+          password: existingUser.password,
+          accounts: { none: {} },
+        },
+        data: {
+          name: name.trim(),
+          password: hashedPassword,
+          sessionVersion: { increment: 1 },
+        },
       });
+      if (replaced.count !== 1) return answerForExistingAccount();
+      user = { id: existingUser.id, name: name.trim(), email: normalizedEmail };
+    } else {
+      user = await db.user.create({
+        data: {
+          name: name.trim(),
+          email: normalizedEmail,
+          password: hashedPassword,
+          emailVerified: emailVerificationRequired ? null : new Date(),
+        },
+        select: {
+          id: true,
+          name: true,
+          email: true,
+          createdAt: true,
+        },
+      });
+    }
+
+    if (validatedInvitationToken) {
+      // A refused invitation leaves nothing of this request behind: a row it
+      // created is removed, and a pending signup it replaced gets back the name
+      // and password it had, so the link already mailed for it still works.
+      const undoSignup = async () => {
+        if (replacesPendingSignup) {
+          await db.user.updateMany({
+            where: { id: user.id, emailVerified: null, password: hashedPassword },
+            data: { name: existingUser.name, password: existingUser.password },
+          });
+        } else {
+          await db.user.delete({ where: { id: user.id } });
+        }
+      };
+
+      let result: Awaited<ReturnType<typeof acceptInvitationTokenForUser>>;
+      try {
+        result = await acceptInvitationTokenForUser({
+          token: validatedInvitationToken,
+          userId: user.id,
+          email: normalizedEmail,
+        });
+      } catch (error) {
+        await undoSignup().catch((undoError) =>
+          logError('Failed to undo a signup after its invitation failed:', undoError)
+        );
+        throw error;
+      }
       if (result !== 'accepted') {
-        await db.user.delete({ where: { id: user.id } });
+        await undoSignup();
         if (result === 'editor_limit') {
           return apiErrors.editorLimitReached(
             'This invitation is for an editor, and the inviting account’s plan has no room for another one. Ask the person who invited you to upgrade, or to invite you as a reviewer.',
@@ -161,10 +257,12 @@ export async function POST(request: NextRequest) {
     // Ties the account to the first touch stored in this browser's cookie and
     // claims the visitor events that led here. Recorded after the invitation has
     // been accepted, so an account that gets rolled back never leaves a signup.
-    await recordSignupCompleted({
-      userId: user.id,
-      visitor: await readRequestVisitor(request),
-    });
+    if (!replacesPendingSignup) {
+      await recordSignupCompleted({
+        userId: user.id,
+        visitor: await readRequestVisitor(request),
+      });
+    }
 
     // With SMTP configured the trial starts when the address is proven, not here.
     // Without it there is no verification step to hang the trial on and the
@@ -188,10 +286,19 @@ export async function POST(request: NextRequest) {
     }
 
     const message = emailVerificationRequired
-      ? 'Account created. Please check your email to verify your address before signing in.'
+      ? VERIFICATION_PENDING_MESSAGE
       : 'Account created successfully';
 
-    const response = successResponse({ message, user, emailVerificationRequired }, 201);
+    // While the address is unproven the response carries nothing the caller did
+    // not send, so it reads the same as the one for an address already taken.
+    const response = successResponse(
+      {
+        message,
+        user: emailVerificationRequired ? { name: user.name, email: user.email } : user,
+        emailVerificationRequired,
+      },
+      201
+    );
 
     // Add rate limit headers to successful response
     const headers = rateLimitHeaders(rateLimit, RATE_LIMIT_CONFIGS.register.maxRequests);

@@ -20,11 +20,20 @@ function store(): CapturedMail[] {
   return globalForMail.__openframeCapturedMail;
 }
 
+/** Mail goes out with an address object; older call sites passed a bare string. */
+function recipientAddress(to: unknown): string | undefined {
+  if (typeof to === 'string') return to;
+  if (to && typeof to === 'object' && 'address' in to && typeof to.address === 'string') {
+    return to.address;
+  }
+  return undefined;
+}
+
 export function recordSentMail(message: unknown): void {
   const record = (message ?? {}) as Record<string, unknown>;
   store().push({
     from: typeof record.from === 'string' ? record.from : undefined,
-    to: typeof record.to === 'string' ? record.to : undefined,
+    to: recipientAddress(record.to),
     subject: typeof record.subject === 'string' ? record.subject : undefined,
     html: typeof record.html === 'string' ? record.html : undefined,
     text: typeof record.text === 'string' ? record.text : undefined,

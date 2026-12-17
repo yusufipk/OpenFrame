@@ -999,6 +999,13 @@ model NotificationSetting {
   // Telegram webhook
   telegramChatId    String?   // Chat ID to send messages to (bot token is in TELEGRAM_BOT_TOKEN env var)
   telegramEnabled   Boolean   @default(false)
+  /// The chat that proved it belongs to this user by reading a code back.
+  /// Notifications only go to telegramChatId while it equals this.
+  telegramVerifiedChatId String?
+  telegramCodeHash       String?
+  telegramCodeChatId     String?
+  telegramCodeExpiresAt  DateTime?
+  telegramCodeAttempts   Int       @default(0)
 
   // Email notifications (uses account email by default)
   emailEnabled      Boolean   @default(false)
@@ -1114,6 +1121,28 @@ model DriveImport {
 
 // Tracks in-flight R2 upload slots so concurrent uploads are counted against quota
 // before the VideoAsset record is committed. Rows expire after a short TTL.
+/// One row per file written by the attachment upload routes: comment images,
+/// voice notes, image assets and feedback screenshots. The stored object has no
+/// owner of its own, so this row is what ties it to the caller and the video it
+/// was uploaded for. A URL can only be attached by the caller its row names, to
+/// the video its row names.
+model MediaUpload {
+  /// The proxy path the upload route returned, e.g. /api/upload/image/<uuid>.png
+  url             String   @id
+  /// 'image' or 'audio'
+  kind            String
+  /// 'attachment' (comments and assets of a video) or 'feedback'
+  purpose         String
+  videoId         String?
+  uploaderUserId  String?
+  guestIdentityId String?
+  sizeBytes       BigInt
+  createdAt       DateTime @default(now())
+
+  @@index([createdAt])
+  @@map("media_uploads")
+}
+
 model UploadReservation {
   id           String   @id @default(cuid())
   billedUserId String
@@ -1124,9 +1153,32 @@ model UploadReservation {
   /// flow that opened it, so naming one is not enough to drop it. See
   /// UPLOAD_RESERVATION_PURPOSES in lib/storage-quota.ts.
   purpose      String
+  /// True when the uploader cannot manage the video's assets (a guest on a share
+  /// link, a commenter). Those holds are capped as a group so they cannot take
+  /// all of the owner's free storage.
+  outsider     Boolean  @default(false)
 
   @@index([billedUserId, expiresAt])
   @@map("upload_reservations")
+}
+
+/// One row per direct upload to Bunny Stream, written when the upload is opened.
+/// It is the only server-side record of the size the client declared, which the
+/// webhook compares against what actually arrived.
+model BunnyUpload {
+  videoId           String    @id // Bunny video guid
+  billedUserId      String
+  declaredSizeBytes BigInt
+  reservationId     String?
+  /// Opened by someone who cannot manage the video's assets, such as a guest on a share link.
+  outsider          Boolean   @default(false)
+  /// The stored file's measured size, once Bunny has finished and it is below the declared one.
+  settledSizeBytes  BigInt?
+  rejectedAt        DateTime?
+  createdAt         DateTime  @default(now())
+
+  @@index([createdAt])
+  @@map("bunny_uploads")
 }
 
 enum UploadSessionStatus {

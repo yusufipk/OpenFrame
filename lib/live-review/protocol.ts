@@ -100,6 +100,9 @@ export interface LiveJoinResult {
 }
 
 export const LIVE_MAX_PARTICIPANTS = 10;
+// Several tabs and devices for one person are normal; one identity filling the
+// room is not, so a single viewer can hold half of it at most.
+export const LIVE_MAX_SEATS_PER_VIEWER = Math.floor(LIVE_MAX_PARTICIPANTS / 2);
 export const LIVE_MAX_MESSAGE_BYTES = 64 * 1024;
 export const LIVE_MAX_STROKE_POINTS = 1000;
 export const LIVE_MAX_STROKES = 100;

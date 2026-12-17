@@ -209,6 +209,19 @@ async function handlePatch(request: NextRequest, { params }: RouteParams) {
       return apiErrors.badRequest('position must be a non-negative integer');
     }
 
+    // The caps the create route applies. A value that is not changing passes, so
+    // a video saved before the caps existed can still be reordered.
+    if (typeof title === 'string' && title.trim() !== video.title && title.trim().length > 200) {
+      return apiErrors.badRequest('Title must be 200 characters or less');
+    }
+    if (
+      typeof description === 'string' &&
+      (description.trim() || null) !== video.description &&
+      description.length > 5000
+    ) {
+      return apiErrors.badRequest('Description must be 5000 characters or less');
+    }
+
     const updateData: Record<string, unknown> = {};
     if (typeof title === 'string') updateData.title = title.trim();
     if (typeof description === 'string') updateData.description = description.trim() || null;

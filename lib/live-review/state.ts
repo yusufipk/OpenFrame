@@ -1,6 +1,8 @@
 import type { LiveViewer } from './access';
 import { db } from '@/lib/db';
-import { LIVE_MAX_PARTICIPANTS } from './protocol';
+import { LIVE_MAX_PARTICIPANTS, LIVE_MAX_SEATS_PER_VIEWER } from './protocol';
+
+const LIVE_JOIN_GRACE_MS = 10_000;
 
 export class LiveRoomError extends Error {
   constructor(
@@ -62,6 +64,33 @@ export async function joinLiveRoom(
     if (!room || room.versionId !== versionId)
       throw new LiveRoomError(404, 'Live review not found');
     await tx.$executeRaw`SELECT pg_advisory_xact_lock(hashtext(${room.id}))`;
+    // A seat is held by someone whose socket has connected, or for a few seconds
+    // by someone who has just been handed a ticket. Counting every join for the
+    // full window let requests that never opened a socket fill the room.
+    const now = Date.now();
+    const seated = {
+      sessionId: room.id,
+      lastSeenAt: { gt: new Date(now - 30_000) },
+      OR: [
+        { tickets: { some: { usedAt: { not: null } } } },
+        { createdAt: { gt: new Date(now - LIVE_JOIN_GRACE_MS) } },
+      ],
+    };
+    const assertRoomFor = async () => {
+      const [activeCount, ownCount] = await Promise.all([
+        tx.liveReviewParticipant.count({ where: seated }),
+        tx.liveReviewParticipant.count({
+          where: {
+            ...seated,
+            userId: viewer.userId,
+            guestIdentityId: viewer.guestIdentityId,
+          },
+        }),
+      ]);
+      if (activeCount >= LIVE_MAX_PARTICIPANTS) throw new LiveRoomError(409, 'Live review is full');
+      if (ownCount >= LIVE_MAX_SEATS_PER_VIEWER)
+        throw new LiveRoomError(409, 'Live review is already open in other tabs');
+    };
     if (reconnectId) {
       const participant = await tx.liveReviewParticipant.findFirst({
         where: { id: reconnectId, sessionId: room.id },
@@ -73,16 +102,18 @@ export async function joinLiveRoom(
         (participant.shareToken && participant.shareToken !== viewer.shareToken)
       )
         throw new LiveRoomError(403, 'Participant identity mismatch');
+      // Coming back to a seat that is still held costs nothing. One that lapsed,
+      // or that no socket ever took up, has to fit in the room like a new arrival.
+      const holdsSeat =
+        (await tx.liveReviewParticipant.count({ where: { ...seated, id: participant.id } })) > 0;
+      if (!holdsSeat) await assertRoomFor();
       await tx.liveReviewParticipant.update({
         where: { id: participant.id },
         data: { lastSeenAt: new Date(), canComment: viewer.canComment },
       });
       return { sessionId: room.id, participantId: participant.id };
     }
-    const activeCount = await tx.liveReviewParticipant.count({
-      where: { sessionId: room.id, lastSeenAt: { gt: new Date(Date.now() - 30_000) } },
-    });
-    if (activeCount >= LIVE_MAX_PARTICIPANTS) throw new LiveRoomError(409, 'Live review is full');
+    await assertRoomFor();
     const participant = await tx.liveReviewParticipant.create({
       data: {
         sessionId: room.id,

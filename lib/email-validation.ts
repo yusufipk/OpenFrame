@@ -2,6 +2,8 @@ const MAX_EMAIL_LENGTH = 254;
 const MAX_EMAIL_LOCAL_LENGTH = 64;
 const MAX_EMAIL_DOMAIN_LABEL_LENGTH = 63;
 
+const HEADER_SYNTAX_CHARACTERS = new Set([',', ';', ':', '<', '>', '(', ')', '[', ']', '\\', '"']);
+
 export function normalizeEmail(email: string): string {
   return email.trim().toLowerCase();
 }
@@ -19,6 +21,10 @@ export function isValidEmailAddress(email: string): boolean {
   for (const char of email) {
     const code = char.charCodeAt(0);
     if (code <= 32 || code === 127) return false;
+    // Characters that mean something in a mail header's address list. An
+    // address carrying one could be read as several recipients, or as a display
+    // name in front of a different address.
+    if (HEADER_SYNTAX_CHARACTERS.has(char)) return false;
   }
 
   const labels = domain.split('.');

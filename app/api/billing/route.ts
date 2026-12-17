@@ -10,6 +10,7 @@ import {
 import { isStripeFeatureEnabled } from '@/lib/feature-flags';
 import { hasStripeRuntimeConfig, isStripeConfigured } from '@/lib/stripe';
 import { logError } from '@/lib/logger';
+import { checkRateLimit } from '@/lib/rate-limit';
 import { getPlanOverview } from '@/lib/billing-changes';
 
 export async function GET() {
@@ -17,6 +18,12 @@ export async function GET() {
     const session = await auth();
     if (!session?.user?.id) {
       return apiErrors.unauthorized();
+    }
+
+    // Every read below can reach Stripe, so one account cannot loop on it.
+    const limit = await checkRateLimit(`billing-read:${session.user.id}`, 'billing-read');
+    if (!limit.allowed) {
+      return apiErrors.rateLimited('Too many requests. Please try again later.');
     }
 
     const [billing, plan] = await Promise.all([

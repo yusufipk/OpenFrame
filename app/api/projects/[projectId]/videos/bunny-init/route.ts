@@ -23,6 +23,7 @@ import {
   UPLOAD_RESERVATION_PURPOSES,
 } from '@/lib/storage-quota';
 import { parseDeclaredUploadSize } from '@/lib/upload-size';
+import { discardUnrecordedBunnyVideo, recordBunnyUpload } from '@/lib/bunny-upload-size';
 
 type RouteParams = { params: Promise<{ projectId: string }> };
 
@@ -172,6 +173,24 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         UPLOAD_RESERVATION_PURPOSES.BUNNY
       );
       return apiErrors.internalError('Upload provider did not return a valid video identifier');
+    }
+
+    // The declared size is written down next to the video id Bunny just issued, so
+    // the webhook can compare it with the file that actually arrives.
+    const recorded = await recordBunnyUpload({
+      videoId,
+      billedUserId,
+      declaredSizeBytes: declaredSize.sizeBytes,
+      reservationId,
+    });
+    if (!recorded) {
+      await discardUnrecordedBunnyVideo(videoId);
+      await releaseStorageReservation(
+        reservationId,
+        billedUserId,
+        UPLOAD_RESERVATION_PURPOSES.BUNNY
+      );
+      return apiErrors.internalError('Failed to initialize upload');
     }
 
     // 2. Generate TUS upload signature

@@ -2,7 +2,7 @@ import { getSession, withApiToken } from '@/lib/api-tokens';
 import { checkVideoAccess } from '@/lib/content-access';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
+import { deleteR2Object, r2Client, R2_BUCKET_NAME } from '@/lib/r2';
 import { PutObjectCommand } from '@aws-sdk/client-s3';
 import { randomUUID } from 'crypto';
 import { rateLimit } from '@/lib/rate-limit';
@@ -20,6 +20,8 @@ import {
   UPLOAD_RESERVATION_PURPOSES,
 } from '@/lib/storage-quota';
 import { logError } from '@/lib/logger';
+import { ensureGuestIdentityFromRequest, setGuestIdentityCookie } from '@/lib/guest-identity';
+import { recordMediaUpload } from '@/lib/media-uploads';
 import {
   ALLOWED_AUDIO_TYPES,
   AUDIO_MIME_ALIASES,
@@ -195,6 +197,12 @@ async function handlePost(request: NextRequest) {
       return apiErrors.badRequest('File content does not match the declared audio format');
     }
 
+    // Return the URL through our proxy endpoint
+    const voiceUrl = `/api/upload/audio/${filename}`;
+    // A guest is known by the identity cookie, so the file can only be attached
+    // by the browser that uploaded it.
+    const guestIdentity = session?.user?.id ? null : ensureGuestIdentityFromRequest(request);
+
     try {
       // Upload to R2
       await r2Client.send(
@@ -205,7 +213,18 @@ async function handlePost(request: NextRequest) {
           ContentType: contentType,
         })
       );
+      await recordMediaUpload({
+        url: voiceUrl,
+        kind: 'audio',
+        purpose: 'attachment',
+        videoId: safeVideoId,
+        userId: session?.user?.id ?? null,
+        guestIdentityId: guestIdentity?.identityId ?? null,
+        sizeBytes: BigInt(buffer.length),
+      });
     } catch (uploadError) {
+      // The object may already be stored with nothing pointing at it.
+      await deleteR2Object(key).catch(() => undefined);
       await releaseStorageReservation(
         reservationId,
         workspaceOwnerId,
@@ -214,10 +233,10 @@ async function handlePost(request: NextRequest) {
       throw uploadError;
     }
 
-    // Return the URL through our proxy endpoint
-    const voiceUrl = `/api/upload/audio/${filename}`;
-
     const response = successResponse({ url: voiceUrl, reservationId }, 201);
+    if (guestIdentity?.shouldSetCookie) {
+      setGuestIdentityCookie(response, guestIdentity.identityId);
+    }
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     logError('Error uploading audio:', error);

@@ -18,6 +18,7 @@ interface SubscriptionFixture {
   customer: string;
   status: string;
   created: number;
+  current_period_start?: number;
   current_period_end: number | null;
   cancel_at_period_end: boolean;
   cancel_at: number | null;
@@ -238,6 +239,86 @@ describe('POST /api/stripe/webhook', () => {
     expect(stored.subscriptionStatus).toBe(expected);
     // The period already ended, so access is closed off.
     expect(stored.billingAccessEndedAt).toBeInstanceOf(Date);
+  });
+
+  // A subscription behind on payment keeps renewing, and each renewal reports a
+  // new period. The grace window belongs to the unpaid stretch, not to the invoice.
+  describe('the grace window of a subscription that stays unpaid', () => {
+    const DAY = 24 * HOUR;
+    const GRACE = 14 * DAY;
+
+    async function deliver(sub: SubscriptionFixture) {
+      stubStripe({
+        event: { id: 'evt_grace', type: 'customer.subscription.updated', data: { object: sub } },
+        subscriptions: [sub],
+      });
+      const response = await callRoute(
+        stripeWebhook,
+        signed({ type: 'customer.subscription.updated' })
+      );
+      expect(response.status).toBe(200);
+    }
+
+    function pastDue(periodStart: number, overrides: Partial<SubscriptionFixture> = {}) {
+      return subscription({
+        status: 'past_due',
+        current_period_start: periodStart,
+        current_period_end: periodStart + 30 * DAY,
+        ...overrides,
+      });
+    }
+
+    async function cutoffOf(userId: string): Promise<number | null> {
+      const stored = await db.user.findUniqueOrThrow({ where: { id: userId } });
+      return stored.billingAccessEndedAt ? stored.billingAccessEndedAt.getTime() / 1000 : null;
+    }
+
+    it('is not opened again by the next renewal', async () => {
+      const user = await createUser({ stripeCustomerId: CUSTOMER_ID, trialEndsAt: null });
+      const firstMiss = unix(-DAY);
+
+      await deliver(pastDue(firstMiss));
+      expect(await cutoffOf(user.id)).toBe(firstMiss + GRACE);
+
+      await deliver(pastDue(firstMiss + 30 * DAY));
+      await deliver(pastDue(firstMiss + 60 * DAY));
+
+      expect(await cutoffOf(user.id)).toBe(firstMiss + GRACE);
+    });
+
+    it('starts over after the subscription has been paid in between', async () => {
+      const user = await createUser({ stripeCustomerId: CUSTOMER_ID, trialEndsAt: null });
+      const firstMiss = unix(-40 * DAY);
+      await deliver(pastDue(firstMiss));
+
+      await deliver(subscription({ status: 'active' }));
+      expect(await cutoffOf(user.id)).toBeNull();
+
+      const secondMiss = unix(-DAY);
+      await deliver(pastDue(secondMiss));
+      expect(await cutoffOf(user.id)).toBe(secondMiss + GRACE);
+    });
+
+    it('still moves earlier when Stripe ends the subscription', async () => {
+      const user = await createUser({ stripeCustomerId: CUSTOMER_ID, trialEndsAt: null });
+      const firstMiss = unix(-DAY);
+      await deliver(pastDue(firstMiss));
+      const endedAt = unix(-HOUR);
+
+      await deliver(pastDue(firstMiss, { status: 'canceled', ended_at: endedAt }));
+
+      expect(await cutoffOf(user.id)).toBe(endedAt);
+    });
+
+    it('does not carry over to a different subscription', async () => {
+      const user = await createUser({ stripeCustomerId: CUSTOMER_ID, trialEndsAt: null });
+      await deliver(pastDue(unix(-40 * DAY)));
+
+      const laterMiss = unix(-DAY);
+      await deliver(pastDue(laterMiss, { id: 'sub_test_2' }));
+
+      expect(await cutoffOf(user.id)).toBe(laterMiss + GRACE);
+    });
   });
 
   it('marks the subscription canceled when Stripe reports none left', async () => {

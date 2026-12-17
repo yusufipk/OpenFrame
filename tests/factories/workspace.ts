@@ -55,6 +55,8 @@ export interface CreateInvitationInput {
   status?: InvitationStatus;
   workspaceId?: string | null;
   projectId?: string | null;
+  folderId?: string | null;
+  videoId?: string | null;
   token?: string;
   expiresAt?: Date;
   acceptedAt?: Date | null;
@@ -71,6 +73,8 @@ export async function createInvitation(input: CreateInvitationInput): Promise<In
       status: input.status ?? InvitationStatus.PENDING,
       workspaceId: input.workspaceId ?? null,
       projectId: input.projectId ?? null,
+      folderId: input.folderId ?? null,
+      videoId: input.videoId ?? null,
       invitedById: input.invitedById,
       expiresAt: input.expiresAt ?? new Date(Date.now() + 7 * DAY_MS),
       acceptedAt: input.acceptedAt ?? null,

@@ -36,6 +36,8 @@ vi.mock('@/lib/upload-freshness', async (importOriginal) => {
   return {
     ...actual,
     isFreshAttachment: vi.fn(async () => ({ isFresh: true, sizeBytes: BigInt(1024) })),
+    // No upload goes through the upload routes here, so there is no record to use up.
+    consumeAttachments: vi.fn(async () => {}),
   };
 });
 

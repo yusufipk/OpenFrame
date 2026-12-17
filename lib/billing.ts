@@ -880,6 +880,36 @@ export function getInvoiceSubscriptionId(invoice: Stripe.Invoice): string | null
   return null;
 }
 
+/**
+ * The payment grace window is granted once per unpaid stretch, not once per invoice.
+ *
+ * A subscription left behind on payment keeps renewing, and each renewal starts a
+ * new period, so a window measured from the period start would open again every
+ * cycle for an account that never pays. The cutoff is cleared when the
+ * subscription goes back to active, so one still stored here belongs to the same
+ * unpaid stretch and a later date must not replace it.
+ */
+function keepEarlierUnpaidCutoff(
+  user: {
+    subscriptionStatus: BillingSubscriptionStatus;
+    stripeSubscriptionId: string | null;
+    billingAccessEndedAt: Date | null;
+  },
+  subscription: Stripe.Subscription,
+  computed: Date
+): Date {
+  if (
+    RETRYING_STRIPE_STATUSES.has(subscription.status) &&
+    user.billingAccessEndedAt &&
+    user.stripeSubscriptionId === subscription.id &&
+    !hasActiveSubscription(user.subscriptionStatus) &&
+    user.billingAccessEndedAt.getTime() < computed.getTime()
+  ) {
+    return user.billingAccessEndedAt;
+  }
+  return computed;
+}
+
 function getInactiveBillingAccessEndedAt(
   subscription: Stripe.Subscription,
   currentPeriodEnd: number | null
@@ -989,6 +1019,9 @@ async function writeStripeSubscriptionToUser(
       // Read for the funnel: the transition is what gets recorded, so the state
       // being overwritten has to be captured before the update below.
       subscriptionStatus: true,
+      // Read so a subscription that stays unpaid keeps its first cutoff.
+      stripeSubscriptionId: true,
+      billingAccessEndedAt: true,
       stripeCancelAtPeriodEnd: true,
       billingPlan: true,
       billingInterval: true,
@@ -1102,7 +1135,14 @@ async function writeStripeSubscriptionToUser(
       // access branch; clearing this cutoff would resurrect an unpaid period later.
       billingAccessEndedAt: hasAccess
         ? null
-        : getInactiveBillingAccessEndedAt(subscription, hasEntitledPrice ? currentPeriodEnd : null),
+        : keepEarlierUnpaidCutoff(
+            user,
+            subscription,
+            getInactiveBillingAccessEndedAt(
+              subscription,
+              hasEntitledPrice ? currentPeriodEnd : null
+            )
+          ),
       billingPlan: planItems?.plan ?? user.billingPlan,
       billingInterval: planItems?.interval ?? user.billingInterval,
       // An ended subscription still lists its items, but the blocks on it are no longer paid for.

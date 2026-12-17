@@ -94,7 +94,12 @@ async function sendEmail(to: string, subject: string, html: string): Promise<boo
   }
 
   try {
-    await transporter.sendMail({ from: fromAddress, to, subject, html });
+    await transporter.sendMail({
+      from: fromAddress,
+      to: { name: '', address: to },
+      subject,
+      html,
+    });
     return true;
   } catch (err) {
     logError('Email send failed:', err);
@@ -522,7 +527,14 @@ export async function notifyUsers(userIds: string[], event: NotificationEvent): 
         const tz = settings.timezone || 'UTC';
 
         const telegramBotToken = process.env.TELEGRAM_BOT_TOKEN;
-        if (settings.telegramEnabled && telegramBotToken && settings.telegramChatId) {
+        // Only a chat that read a code back is written to. An id typed into
+        // settings proves nothing about whose chat it is.
+        if (
+          settings.telegramEnabled &&
+          telegramBotToken &&
+          settings.telegramChatId &&
+          settings.telegramVerifiedChatId === settings.telegramChatId
+        ) {
           const msg = formatTelegramMessage(event, tz);
           promises.push(
             sendTelegram(

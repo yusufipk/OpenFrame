@@ -1,14 +1,19 @@
 import { withApiToken } from '@/lib/api-tokens';
 import { contentTransaction, ContentError } from '@/lib/content-mutations';
-import { HeadObjectCommand } from '@aws-sdk/client-s3';
 import { VideoAssetProvider } from '@prisma/client';
 import { NextRequest, NextResponse } from 'next/server';
 import { parseVideoUrl, getThumbnailUrl } from '@/lib/video-providers';
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { rateLimit } from '@/lib/rate-limit';
 import { db } from '@/lib/db';
-import { r2Client, R2_BUCKET_NAME } from '@/lib/r2';
 import { readBunnyUploadGrant } from '@/lib/bunny-upload-token';
+import {
+  BUNNY_UPLOAD_REJECTED_MESSAGE,
+  BunnyUploadRejectedError,
+  billableBunnySize,
+  checkBunnyUpload,
+  settleBunnySizeForAttach,
+} from '@/lib/bunny-upload-size';
 import { deriveGuestUploadContext, readGuestUploadGrant } from '@/lib/guest-upload-token';
 import { ensureGuestIdentityFromRequest, setGuestIdentityCookie } from '@/lib/guest-identity';
 import { getShareSessionFromRequest } from '@/lib/share-session';
@@ -26,8 +31,6 @@ import {
   SAFE_VIDEO_PROXY_PATH,
   canDeleteAssetForViewer,
   extractImageFileNameFromProxyUrl,
-  extractImageKeyFromProxyUrl,
-  extractAudioKeyFromProxyUrl,
   extractAudioFileNameFromProxyUrl,
   extractVideoFileNameFromProxyUrl,
   getVideoAssetAccessContext,
@@ -35,6 +38,12 @@ import {
 } from '@/lib/video-assets';
 import { logError } from '@/lib/logger';
 import { finalizeR2VideoUpload } from '@/lib/r2-video-finalize';
+import {
+  isFreshAttachment,
+  consumeAttachments,
+  UPLOAD_ALREADY_ATTACHED_MESSAGE,
+  UploadAlreadyAttachedError,
+} from '@/lib/upload-freshness';
 import {
   enforceStorageQuota,
   reserveStorageQuota,
@@ -54,7 +63,6 @@ class QuotaExceededInTxError extends Error {}
 
 type RouteParams = { params: Promise<{ videoId: string }> };
 
-const UNATTACHED_UPLOAD_TTL_MS = 15 * 60 * 1000;
 const ASSET_LIST_DEFAULT_LIMIT = 40;
 const ASSET_LIST_MAX_LIMIT = 100;
 const YOUTUBE_TITLE_CACHE_TTL_MS = 5 * 60 * 1000;
@@ -177,46 +185,6 @@ async function fetchYouTubeTitle(videoId: string): Promise<string | null> {
     expiresAt: now + YOUTUBE_TITLE_CACHE_TTL_MS,
   });
   return title;
-}
-
-type AttachmentCheck = { isFresh: boolean; sizeBytes: bigint };
-
-async function isFreshImageAttachment(url: string): Promise<AttachmentCheck> {
-  const key = extractImageKeyFromProxyUrl(url);
-  if (!key) return { isFresh: false, sizeBytes: BigInt(0) };
-
-  try {
-    const head = await r2Client.send(
-      new HeadObjectCommand({
-        Bucket: R2_BUCKET_NAME,
-        Key: key,
-      })
-    );
-    if (!head.LastModified) return { isFresh: false, sizeBytes: BigInt(0) };
-    const isFresh = Date.now() - head.LastModified.getTime() <= UNATTACHED_UPLOAD_TTL_MS;
-    return { isFresh, sizeBytes: BigInt(head.ContentLength ?? 0) };
-  } catch {
-    return { isFresh: false, sizeBytes: BigInt(0) };
-  }
-}
-
-async function isFreshAudioAttachment(url: string): Promise<AttachmentCheck> {
-  const key = extractAudioKeyFromProxyUrl(url);
-  if (!key) return { isFresh: false, sizeBytes: BigInt(0) };
-
-  try {
-    const head = await r2Client.send(
-      new HeadObjectCommand({
-        Bucket: R2_BUCKET_NAME,
-        Key: key,
-      })
-    );
-    if (!head.LastModified) return { isFresh: false, sizeBytes: BigInt(0) };
-    const isFresh = Date.now() - head.LastModified.getTime() <= UNATTACHED_UPLOAD_TTL_MS;
-    return { isFresh, sizeBytes: BigInt(head.ContentLength ?? 0) };
-  } catch {
-    return { isFresh: false, sizeBytes: BigInt(0) };
-  }
 }
 
 // GET /api/videos/[videoId]/assets
@@ -375,12 +343,20 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
     const billedUserId = context.video.project.workspace.ownerId;
     reservationBilledUserId = billedUserId;
 
+    // An image or voice asset has to be a file this caller uploaded for this
+    // video. Seeing its URL, which every viewer of the video does, is not enough.
+    const attachmentClaim = {
+      videoId: context.video.id,
+      userId: context.viewerUserId ?? null,
+      guestIdentityId: guestIdentity?.identityId ?? null,
+    };
+
     if (provider === VideoAssetProvider.R2_IMAGE) {
       sourceUrl = typeof body?.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
       if (!SAFE_IMAGE_PROXY_PATH.test(sourceUrl)) {
         return apiErrors.badRequest('Image URL must reference an uploaded image file');
       }
-      const imageCheck = await isFreshImageAttachment(sourceUrl);
+      const imageCheck = await isFreshAttachment(sourceUrl, 'image', attachmentClaim);
       if (!imageCheck.isFresh) {
         return apiErrors.badRequest('Image upload expired. Please upload again.');
       }
@@ -415,7 +391,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (!SAFE_AUDIO_PROXY_PATH.test(sourceUrl)) {
         return apiErrors.badRequest('Audio URL must reference an uploaded audio file');
       }
-      const audioCheck = await isFreshAudioAttachment(sourceUrl);
+      const audioCheck = await isFreshAttachment(sourceUrl, 'audio', attachmentClaim);
       if (!audioCheck.isFresh) {
         return apiErrors.badRequest('Audio upload expired. Please upload again.');
       }
@@ -468,7 +444,8 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       sourceUrl = typeof body?.sourceUrl === 'string' ? body.sourceUrl.trim() : '';
       const objectKey = typeof body?.objectKey === 'string' ? body.objectKey.trim() : '';
       const uploadToken = typeof body?.uploadToken === 'string' ? body.uploadToken.trim() : '';
-      thumbnailUrl = typeof body?.thumbnailUrl === 'string' ? body.thumbnailUrl.trim() : null;
+      const requestedThumbnailUrl =
+        typeof body?.thumbnailUrl === 'string' ? body.thumbnailUrl.trim() : null;
 
       if (!SAFE_VIDEO_PROXY_PATH.test(sourceUrl)) {
         return apiErrors.badRequest('Video URL must reference an uploaded video file');
@@ -476,7 +453,7 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       if (!objectKey || !uploadToken) {
         return apiErrors.badRequest('objectKey and uploadToken are required');
       }
-      if (thumbnailUrl && !SAFE_IMAGE_PROXY_PATH.test(thumbnailUrl)) {
+      if (requestedThumbnailUrl && !SAFE_IMAGE_PROXY_PATH.test(requestedThumbnailUrl)) {
         return apiErrors.badRequest('Thumbnail URL must reference an uploaded image file');
       }
 
@@ -497,9 +474,11 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       assetSizeBytes = finalizeResult.sizeBytes;
       reservationId = finalizeResult.reservationId;
       reservationPurpose = UPLOAD_RESERVATION_PURPOSES.R2_VIDEO;
-      if (!thumbnailUrl) {
-        thumbnailUrl = finalizeResult.thumbnailProxyUrl;
-      }
+      // The upload session knows which thumbnail belongs to this video, so the
+      // value from the body is only checked for shape and otherwise ignored. Taken
+      // as given, it let an asset name any image in the bucket as its own, and
+      // deleting the asset then deleted that image.
+      thumbnailUrl = finalizeResult.thumbnailProxyUrl;
 
       const fileName = extractVideoFileNameFromProxyUrl(sourceUrl);
       displayName = sanitizeAssetDisplayName(requestedDisplayName, fileName || 'Video');
@@ -588,6 +567,12 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
         reservationPurpose = UPLOAD_RESERVATION_PURPOSES.BUNNY;
       }
 
+      const sizeCheck = await checkBunnyUpload(providerVideoId);
+      if (sizeCheck.verdict === 'rejected') {
+        return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+      }
+      assetSizeBytes = billableBunnySize(assetSizeBytes, sizeCheck);
+
       displayName = sanitizeAssetDisplayName(requestedDisplayName, `Bunny ${providerVideoId}`);
       // Derived here rather than taken from the client, so the stored URL is the
       // unsigned canonical one; viewers get it signed by shapeAssetForViewer.
@@ -626,6 +611,13 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
       const current = await getVideoAssetAccessContext(request, context.video.id, 'COMMENT', tx);
       if (!current?.canUploadAssets || current.video.projectId !== context.video.projectId)
         throw new ContentError(403, 'Access changed. Refresh and try again.');
+      // Each upload backs one asset, so it is used up with the row below.
+      if (provider === VideoAssetProvider.R2_IMAGE || provider === VideoAssetProvider.R2_AUDIO) {
+        await consumeAttachments(tx, [sourceUrl]);
+      }
+      if (provider === VideoAssetProvider.BUNNY && providerVideoId) {
+        assetSizeBytes = await settleBunnySizeForAttach(tx, providerVideoId, assetSizeBytes);
+      }
       if (reservationId && reservationPurpose) {
         // Acquire the per-user advisory lock unconditionally so both the happy path
         // (valid reservation) and the fallback path (fake/expired reservation ID) are
@@ -750,11 +742,17 @@ async function handlePost(request: NextRequest, { params }: RouteParams) {
           })
         : (apiErrors.storageExceeded() as NextResponse);
     }
+    if (error instanceof BunnyUploadRejectedError) {
+      return apiErrors.badRequest(BUNNY_UPLOAD_REJECTED_MESSAGE);
+    }
     await releaseStorageReservation(
       reservationId,
       reservationBilledUserId,
       reservationPurpose ?? undefined
     );
+    if (error instanceof UploadAlreadyAttachedError) {
+      return apiErrors.badRequest(UPLOAD_ALREADY_ATTACHED_MESSAGE);
+    }
     logError('Error creating video asset:', error);
     return apiErrors.internalError('Failed to create asset');
   }

@@ -4,6 +4,7 @@
 // `anonTest` gives database seeding with an anonymous browser.
 import { anonTest as test, expect, E2E_PASSWORD, signInPage } from './fixtures';
 import { db } from '@/lib/db';
+import { createVerificationToken } from '@/lib/email-verification';
 
 // Registration is rate limited to five requests per hour per IP, and the window
 // lives in Postgres. tests/e2e/global-setup.ts empties that table before each
@@ -130,6 +131,34 @@ test('a new account can be registered with the invite code and then signed in', 
   // The Seed fixture only tracks rows it created itself, so remove this one by
   // hand rather than leaving it behind for the next run.
   await seed.deleteUserByEmail(email);
+});
+
+// Nothing mails a link in this suite, because the app under test has no SMTP.
+// The link is only a token, though, and the page behind it works the same.
+test('the verification link asks for the sign-up password and then signs the visitor in', async ({
+  page,
+  seed,
+}) => {
+  const user = await seed.user();
+  await db.user.update({ where: { id: user.id }, data: { emailVerified: null } });
+  const token = await createVerificationToken(user.email!);
+  const verifiedAt = async () =>
+    (await db.user.findUniqueOrThrow({ where: { id: user.id } })).emailVerified;
+
+  // The address a mail sent before this page existed points at.
+  await page.goto(`/api/auth/verify-email?token=${token}`);
+  await expect(page).toHaveURL(new RegExp(`/verify-email/confirm\\?token=${token}$`));
+  expect(await verifiedAt()).toBeNull();
+
+  await page.getByLabel('Password').fill('somebody else guessing');
+  await page.getByRole('button', { name: 'Activate account' }).click();
+  await expect(page.getByRole('alert').filter({ hasText: 'Incorrect password.' })).toBeVisible();
+  expect(await verifiedAt()).toBeNull();
+
+  await page.getByLabel('Password').fill(E2E_PASSWORD);
+  await page.getByRole('button', { name: 'Activate account' }).click();
+  await expect(page).toHaveURL(/\/dashboard$/);
+  expect(await verifiedAt()).not.toBeNull();
 });
 
 test('signing in with the wrong password is refused', async ({ page, seed }) => {
