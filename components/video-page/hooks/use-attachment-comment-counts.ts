@@ -6,6 +6,9 @@ interface CountsResponse {
   data?: { counts?: Record<string, number> };
 }
 
+// One object for every render without counts, so memoised consumers see no change.
+const NO_COUNTS: Record<string, number> = {};
+
 export function useAttachmentCommentCounts(videoId: string, versionId: string | null) {
   const [snapshot, setSnapshot] = useState<{ key: string; counts: Record<string, number> }>({
     key: '',
@@ -48,5 +51,5 @@ export function useAttachmentCommentCounts(videoId: string, versionId: string | 
     };
   }, [contextKey, refresh]);
 
-  return { counts: snapshot.key === contextKey ? snapshot.counts : {}, refresh };
+  return { counts: snapshot.key === contextKey ? snapshot.counts : NO_COUNTS, refresh };
 }
