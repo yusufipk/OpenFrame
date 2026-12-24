@@ -388,6 +388,28 @@ describe('GET /api/workspaces/[workspaceId]', () => {
     expect(payload.projects.map((entry) => entry.id)).toEqual([scenario.project.id]);
     expect(payload._count).toEqual({ projects: 1, members: 1 });
   });
+
+  it('counts only the videos the caller can see on each project', async () => {
+    const scenario = await seedProject();
+    const viewer = await createUser();
+    await addWorkspaceMember({ workspaceId: scenario.workspace.id, userId: viewer.id });
+    await createVideo({ projectId: scenario.project.id });
+    const restricted = await createVideo({ projectId: scenario.project.id });
+    await db.video.update({ where: { id: restricted.id }, data: { accessMode: 'RESTRICTED' } });
+
+    for (const [user, videos] of [
+      [scenario.owner, 2],
+      [viewer, 1],
+    ] as const) {
+      signedInAs(user);
+      const payload = await readData<{ projects: Array<{ _count: Record<string, number> }> }>(
+        await callRoute(getWorkspace, apiRequest(`/api/workspaces/${scenario.workspace.id}`), {
+          workspaceId: scenario.workspace.id,
+        })
+      );
+      expect(payload.projects.map((project) => project._count)).toEqual([{ videos, members: 0 }]);
+    }
+  });
 });
 
 describe('PATCH /api/workspaces/[workspaceId]', () => {

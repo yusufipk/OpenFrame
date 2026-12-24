@@ -1,5 +1,6 @@
 import { apiTokenScopeRefusal, getSession, withApiToken } from '@/lib/api-tokens';
 import { visibleVideoWhere } from '@/lib/content-access';
+import { countVisibleVideos } from '@/lib/project-video-counts';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { checkWorkspaceAccess } from '@/lib/auth';
@@ -72,9 +73,7 @@ async function handleGet(request: NextRequest) {
         where: baseFilter,
         include: {
           owner: { select: { id: true, name: true, image: true } },
-          _count: {
-            select: { videos: { where: visibleVideoWhere(session?.user?.id) }, members: true },
-          },
+          _count: { select: { members: true } },
         },
         orderBy: { updatedAt: 'desc' },
         skip,
@@ -85,7 +84,16 @@ async function handleGet(request: NextRequest) {
       }),
     ]);
 
-    const response = successResponse({ projects }, 200, {
+    const videoCounts = await countVisibleVideos(
+      projects.map((project) => project.id),
+      session.user.id
+    );
+    const listed = projects.map((project) => ({
+      ...project,
+      _count: { videos: videoCounts.get(project.id) ?? 0, members: project._count.members },
+    }));
+
+    const response = successResponse({ projects: listed }, 200, {
       page,
       limit,
       total,

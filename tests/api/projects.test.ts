@@ -182,6 +182,43 @@ describe('GET /api/projects', () => {
 
     expect(projects.projects.map((entry) => entry.id)).toEqual([wanted.id]);
   });
+
+  it('counts only the videos the caller can see, per project', async () => {
+    const scenario = await seedProject();
+    const second = await createProject({
+      ownerId: scenario.owner.id,
+      workspaceId: scenario.workspace.id,
+    });
+    const empty = await createProject({
+      ownerId: scenario.owner.id,
+      workspaceId: scenario.workspace.id,
+    });
+    const viewer = await createUser();
+    await addWorkspaceMember({ workspaceId: scenario.workspace.id, userId: viewer.id });
+    await createVideo({ projectId: scenario.project.id });
+    const restricted = await createVideo({ projectId: scenario.project.id });
+    await db.video.update({ where: { id: restricted.id }, data: { accessMode: 'RESTRICTED' } });
+    await createVideo({ projectId: second.id });
+
+    const countsFor = async (user: { id: string }) => {
+      signedInAs(user);
+      const listed = await readData<{
+        projects: Array<{ id: string; _count: Record<string, number> }>;
+      }>(await callRoute(listProjects, apiRequest('/api/projects')));
+      return Object.fromEntries(listed.projects.map((project) => [project.id, project._count]));
+    };
+
+    expect(await countsFor(scenario.owner)).toEqual({
+      [scenario.project.id]: { videos: 2, members: 0 },
+      [second.id]: { videos: 1, members: 0 },
+      [empty.id]: { videos: 0, members: 0 },
+    });
+    expect(await countsFor(viewer)).toEqual({
+      [scenario.project.id]: { videos: 1, members: 0 },
+      [second.id]: { videos: 1, members: 0 },
+      [empty.id]: { videos: 0, members: 0 },
+    });
+  });
 });
 
 describe('POST /api/projects', () => {
