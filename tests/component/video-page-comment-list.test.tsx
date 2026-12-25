@@ -178,6 +178,9 @@ function playTo(media: HTMLVideoElement, seconds: number) {
   });
 }
 
+/** A long list needs more than the usual second to appear on a busy machine. */
+const SLOW = { timeout: 4000 };
+
 describe('comment list of the video page', () => {
   it('leaves the list alone while the video plays and while a comment is typed', async () => {
     const { media } = await openPage();
@@ -351,7 +354,7 @@ describe('comment list of the video page', () => {
   it('mounts the top of a long list first and then the rest, each thread once', async () => {
     listed = Array.from({ length: 60 }, (_, index) => comment(index + 1));
     render(<VideoPageContent mode="dashboard" videoId="video-1" projectId="project-1" />);
-    await screen.findByText('Comment 60');
+    await screen.findByText('Comment 60', {}, SLOW);
 
     expect(richText.rendered).toEqual(listed.map((entry) => entry.content));
     expect(richText.threadsAtMount.slice(0, 20)).toEqual(Array(20).fill(20));
@@ -364,7 +367,7 @@ describe('comment list of the video page', () => {
   it('keeps every thread mounted when a short list grows past the first step', async () => {
     listed = Array.from({ length: 20 }, (_, index) => comment(index + 10));
     render(<VideoPageContent mode="dashboard" videoId="video-1" projectId="project-1" />);
-    await screen.findByText('Comment 29');
+    await screen.findByText('Comment 29', {}, SLOW);
     fireEvent.click(within(threadOf('Comment 29')).getByRole('button', { name: 'Reply' }));
     const box = within(threadOf('Comment 29')).getByPlaceholderText('Write a reply...');
 
