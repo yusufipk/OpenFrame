@@ -83,6 +83,7 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
   const all = resolvedSearchParams.view === 'all';
   const page = Math.max(1, Number(resolvedSearchParams?.page) || 1);
   const sortOrder = parseProjectContentSort(resolvedSearchParams.sort);
+  const userId = session?.user?.id;
   const pageSize = 21;
   const skip = (page - 1) * pageSize;
 
@@ -106,6 +107,13 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
   const projectAccess = await checkProjectAccess(project, session?.user?.id);
   const access = await checkFolderAccess(projectId, folderId, session?.user?.id);
   if (!access) notFound();
+  if (!access.hasAccess) {
+    if (!session?.user?.id) {
+      redirect('/login');
+    }
+    redirect('/dashboard');
+  }
+
   // Public folder reach adds nothing for a viewer with project access, so only a viewer
   // without it pays for working out which public subtree they opened.
   const openedSubtree =
@@ -118,20 +126,67 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
   const listedVideos = projectAccess.hasAccess
     ? visibleVideoWhere(session?.user?.id)
     : listedVideoWhere(session?.user?.id, openedSubtree);
-  const folders = await db.projectFolder.findMany({
-    where: { projectId, AND: listedFolders },
-    orderBy: projectFolderOrderBy(sortOrder),
-    include: {
-      _count: {
-        // Count direct children using the same visibility rules as the video list.
-        select: { videos: { where: listedVideos } },
-      },
-    },
-  });
-  const editableFolders = await db.projectFolder.findMany({
-    where: { projectId, AND: visibleFolderWhere(session?.user?.id, true) },
-    select: { id: true },
-  });
+  const videoWhere = {
+    projectId,
+    AND: listedVideos,
+    ...(!all ? { folderId } : {}),
+  };
+
+  // None of these needs another one's result, so the page waits for the slowest and not for
+  // their sum.
+  const [folders, editableFolders, wsMember, ws, paginatedVideos, totalVideos, allVideoIds] =
+    await Promise.all([
+      db.projectFolder.findMany({
+        where: { projectId, AND: listedFolders },
+        orderBy: projectFolderOrderBy(sortOrder),
+        include: {
+          _count: {
+            // Count direct children using the same visibility rules as the video list.
+            select: { videos: { where: listedVideos } },
+          },
+        },
+      }),
+      db.projectFolder.findMany({
+        where: { projectId, AND: visibleFolderWhere(session?.user?.id, true) },
+        select: { id: true },
+      }),
+      userId
+        ? db.workspaceMember.findUnique({
+            where: { workspaceId_userId: { workspaceId: project.workspaceId, userId } },
+          })
+        : null,
+      userId
+        ? db.workspace.findUnique({
+            where: { id: project.workspaceId },
+            select: { ownerId: true },
+          })
+        : null,
+      db.video.findMany({
+        where: videoWhere,
+        skip,
+        take: pageSize,
+        orderBy: projectVideoOrderBy(sortOrder),
+        include: {
+          versions: {
+            where: { isActive: true },
+            take: 1,
+            include: {
+              _count: { select: { comments: true } },
+            },
+          },
+          _count: { select: { versions: true } },
+        },
+      }),
+      db.video.count({
+        where: videoWhere,
+      }),
+      db.video.findMany({
+        where: videoWhere,
+        select: { id: true },
+        orderBy: [{ position: 'asc' }, { id: 'asc' }],
+      }),
+    ]);
+
   const editableIds = new Set(editableFolders.map((f) => f.id));
   const visibleIds = new Set(folders.map((f) => f.id));
   const folderEntries = folders.map((f) => ({
@@ -142,69 +197,8 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
     canEdit: editableIds.has(f.id),
     videoCount: f._count.videos,
   }));
-  const videoWhere = {
-    projectId,
-    AND: listedVideos,
-    ...(!all ? { folderId } : {}),
-  };
-
-  // Check access
-  const isOwner = session?.user?.id === project.ownerId;
-
-  // Check workspace membership
-  let workspaceRole: string | null = null;
-  if (session?.user?.id) {
-    const wsMember = await db.workspaceMember.findUnique({
-      where: {
-        workspaceId_userId: {
-          workspaceId: project.workspaceId,
-          userId: session.user.id,
-        },
-      },
-    });
-    const ws = await db.workspace.findUnique({
-      where: { id: project.workspaceId },
-      select: { ownerId: true },
-    });
-    if (ws?.ownerId === session.user.id || wsMember) {
-      workspaceRole = ws?.ownerId === session.user.id ? 'OWNER' : wsMember?.role || null;
-    }
-  }
-
-  if (!access.hasAccess) {
-    if (!session?.user?.id) {
-      redirect('/login');
-    }
-    redirect('/dashboard');
-  }
-
-  // Fetch videos separately utilizing bounds
-  const [paginatedVideos, totalVideos, allVideoIds] = await Promise.all([
-    db.video.findMany({
-      where: videoWhere,
-      skip,
-      take: pageSize,
-      orderBy: projectVideoOrderBy(sortOrder),
-      include: {
-        versions: {
-          where: { isActive: true },
-          take: 1,
-          include: {
-            _count: { select: { comments: true } },
-          },
-        },
-        _count: { select: { versions: true } },
-      },
-    }),
-    db.video.count({
-      where: videoWhere,
-    }),
-    db.video.findMany({
-      where: videoWhere,
-      select: { id: true },
-      orderBy: [{ position: 'asc' }, { id: 'asc' }],
-    }),
-  ]);
+  const isOwner = userId === project.ownerId;
+  const workspaceRole = userId && ws?.ownerId === userId ? 'OWNER' : wsMember?.role || null;
 
   const totalPages = Math.ceil(totalVideos / pageSize);
 

@@ -31,11 +31,11 @@ vi.mock('@/components/guest-gate', () => ({ GuestGate: () => null }));
 
 // Inspect returned props without rendering an async component. The mocked database
 // verifies query wiring, not SQL execution or the visibility predicate itself.
-function clientFolders(node: ReactNode): unknown {
+function clientProps(node: ReactNode): Record<string, unknown> | undefined {
   for (const child of Children.toArray(node)) {
-    if (!isValidElement<{ children?: ReactNode; folders?: unknown }>(child)) continue;
-    if (child.type === ProjectContentClient) return child.props.folders;
-    const result = clientFolders(child.props.children);
+    if (!isValidElement<{ children?: ReactNode }>(child)) continue;
+    if (child.type === ProjectContentClient) return child.props as Record<string, unknown>;
+    const result = clientProps(child.props.children);
     if (result) return result;
   }
 }
@@ -123,7 +123,7 @@ describe('project page query wiring', () => {
       const query = mocks.db.projectFolder.findMany.mock.calls[0][0];
       expect(query.where.projectId).toBe('project-1');
       expect(query.include._count.select.videos).toEqual({ where: visibleVideoWhere(userId) });
-      expect(clientFolders(page)).toEqual([
+      expect(clientProps(page)?.folders).toEqual([
         {
           id: 'folder-1',
           name: 'Recordings',
@@ -151,5 +151,54 @@ describe('project page query wiring', () => {
       take: 21,
       orderBy: [{ title: 'desc' }, { id: 'desc' }],
     });
+  });
+
+  it('sends a viewer without access away before reading any content', async () => {
+    mocks.projectAccess.mockResolvedValue({ hasAccess: false, canEdit: false });
+    mocks.folderAccess.mockResolvedValue({ hasAccess: false, canEdit: false });
+    const load = () =>
+      loadProjectContent({
+        params: Promise.resolve({ projectId: 'project-1' }),
+        searchParams: Promise.resolve({}),
+      });
+
+    await expect(load()).rejects.toMatchObject({
+      digest: expect.stringContaining(';/dashboard;'),
+    });
+    mocks.auth.mockResolvedValue(null);
+    await expect(load()).rejects.toMatchObject({ digest: expect.stringContaining(';/login;') });
+    expect(mocks.db.projectFolder.findMany).not.toHaveBeenCalled();
+    expect(mocks.db.video.findMany).not.toHaveBeenCalled();
+    expect(mocks.db.video.count).not.toHaveBeenCalled();
+  });
+
+  it('asks for the videos without waiting for the folders', async () => {
+    let answerFolders: (folders: unknown[]) => void = () => {};
+    mocks.db.projectFolder.findMany.mockReset();
+    mocks.db.projectFolder.findMany
+      .mockReturnValueOnce(new Promise((resolve) => (answerFolders = resolve)))
+      .mockResolvedValueOnce([]);
+
+    const page = loadProjectContent({
+      params: Promise.resolve({ projectId: 'project-1' }),
+      searchParams: Promise.resolve({}),
+    });
+    await vi.waitFor(() => expect(mocks.db.video.findMany).toHaveBeenCalledTimes(2));
+    answerFolders([]);
+    expect(clientProps(await page)?.folders).toEqual([]);
+  });
+
+  it.each([
+    ['viewer-1', null, 'OWNER'],
+    ['owner-1', { role: 'ADMIN' }, 'ADMIN'],
+    ['owner-1', null, null],
+  ])('passes the workspace role (owner %s, membership %o) as %s', async (ownerId, member, role) => {
+    mocks.db.workspace.findUnique.mockResolvedValue({ ownerId });
+    mocks.db.workspaceMember.findUnique.mockResolvedValue(member);
+    const page = await loadProjectContent({
+      params: Promise.resolve({ projectId: 'project-1' }),
+      searchParams: Promise.resolve({}),
+    });
+    expect(clientProps(page)?.workspaceRole).toBe(role);
   });
 });
