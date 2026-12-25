@@ -18,6 +18,11 @@ function encode(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
+function encodeUtf16(text: string, encoding: 'utf-16le' | 'utf-16be'): Uint8Array {
+  const bytes = Buffer.from(`\uFEFF${text}`, 'utf16le');
+  return new Uint8Array(encoding === 'utf-16le' ? bytes : bytes.swap16());
+}
+
 describe('getSubtitleExtension', () => {
   it('accepts the two subtitle formats and nothing else', () => {
     expect(getSubtitleExtension('cut.srt')).toBe('srt');
@@ -61,6 +66,10 @@ describe('sanitizeSubtitleLabel', () => {
 describe('decodeSubtitleBuffer', () => {
   it('reads UTF-8 and drops the byte order mark', () => {
     expect(decodeSubtitleBuffer(encode('\uFEFFmerhaba'))).toBe('merhaba');
+  });
+
+  it.each(['utf-16le', 'utf-16be'] as const)('reads %s by its byte order mark', (encoding) => {
+    expect(decodeSubtitleBuffer(encodeUtf16('İstanbul ığdır', encoding))).toBe('İstanbul ığdır');
   });
 
   it('falls back to a legacy codepage rather than rejecting the file', () => {
@@ -201,6 +210,17 @@ describe('normalizeSubtitleFile', () => {
       ok: true,
       cueCount: 1,
       vtt: 'WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nMerhaba\n',
+    });
+  });
+
+  it.each(['utf-16le', 'utf-16be'] as const)('converts a %s SRT file', (encoding) => {
+    const result = normalizeSubtitleFile(
+      encodeUtf16('1\r\n00:00:01,500 --> 00:00:02,000\r\nGünaydın İstanbul\r\n\r\n', encoding)
+    );
+    expect(result).toEqual({
+      ok: true,
+      cueCount: 1,
+      vtt: 'WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nGünaydın İstanbul\n',
     });
   });
 
