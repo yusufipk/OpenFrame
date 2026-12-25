@@ -49,15 +49,15 @@ async function handleGet(
       projectId: true,
       project: { select: projectSelect },
     } as const;
-    const [comments, videoAssets, videoVersions, session] = await Promise.all([
-      db.comment.findMany({
-        where: { OR: [{ imageUrl }, { images: { some: { url: imageUrl } } }] },
+    const commentSelect = { version: { select: { video: { select: videoSelect } } } } as const;
+    const [comments, commentImages, videoAssets, videoVersions, session] = await Promise.all([
+      // Two lookups and not one with OR: each column has an index, but Postgres cannot use
+      // them for an OR across two tables and read every comment for every picture.
+      db.comment.findMany({ where: { imageUrl }, take: 2, select: commentSelect }),
+      db.commentImage.findMany({
+        where: { url: imageUrl },
         take: 2,
-        select: {
-          version: {
-            select: { video: { select: videoSelect } },
-          },
-        },
+        select: { comment: { select: commentSelect } },
       }),
       db.videoAsset.findMany({
         where: { sourceUrl: imageUrl },
@@ -82,7 +82,7 @@ async function handleGet(
     ]);
 
     const uniqueVideos = new Map<string, (typeof videoAssets)[number]['video']>();
-    comments.forEach((comment) => {
+    [...comments, ...commentImages.map((image) => image.comment)].forEach((comment) => {
       if (comment.version?.video) uniqueVideos.set(comment.version.video.id, comment.version.video);
     });
     videoAssets.forEach((videoAsset) => uniqueVideos.set(videoAsset.video.id, videoAsset.video));

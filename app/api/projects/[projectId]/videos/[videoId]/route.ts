@@ -11,6 +11,7 @@ import { buildCleanupWarnings, logCleanupWarnings } from '@/lib/cleanup-warnings
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { withSignedThumbnail } from '@/lib/bunny-cdn-token';
 import { logError } from '@/lib/logger';
+import { countCommentsByVersion } from '@/lib/version-counts';
 import { toProjectBranding, withoutBrandKeys } from '@/lib/project-branding';
 import { canDownloadProjectMedia } from '@/lib/project-download';
 
@@ -105,7 +106,6 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
                     },
                     where: { parentId: null },
                   },
-                  _count: { select: { comments: true } },
                 },
               }
             : {
@@ -120,7 +120,6 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
                   originalUrl: true,
                   title: true,
                   isActive: true,
-                  _count: { select: { comments: true } },
                 },
               }),
         },
@@ -132,7 +131,10 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     }
 
     // Check access including workspace membership
-    const access = await checkVideoAccess(video.id, session?.user?.id);
+    const [access, commentCounts] = await Promise.all([
+      checkVideoAccess(video.id, session?.user?.id),
+      countCommentsByVersion(video.versions.map((version) => version.id)),
+    ]);
 
     if (!access.hasAccess) {
       return apiErrors.forbidden('Access denied');
@@ -141,7 +143,10 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const canDownload = canDownloadProjectMedia(video.project, access);
     const response = successResponse({
       ...video,
-      versions: video.versions.map((version) => withSignedThumbnail(version)),
+      versions: video.versions.map((version) => ({
+        ...withSignedThumbnail(version),
+        _count: { comments: commentCounts.get(version.id) ?? 0 },
+      })),
       project: access.hasProjectAccess
         ? withoutBrandKeys(video.project)
         : {
