@@ -1,14 +1,18 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useLayoutEffect } from 'react';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { VideoPageContent } from '@/components/video-page-content';
 import type { Comment, VideoData } from '@/components/video-page/types';
 
 // Every comment and reply with text renders one of these, so its calls count how many
 // entries of the list React went through for an update.
-const richText = vi.hoisted(() => ({ rendered: [] as string[] }));
+const richText = vi.hoisted(() => ({ rendered: [] as string[], threadsAtMount: [] as number[] }));
 vi.mock('@/components/video-page/comment-rich-text', () => ({
-  CommentRichText: ({ text }: { text: string }) => {
+  CommentRichText: function CommentRichText({ text }: { text: string }) {
     richText.rendered.push(text);
+    useLayoutEffect(() => {
+      richText.threadsAtMount.push(document.querySelectorAll('.group.rounded-lg').length);
+    }, []);
     return <>{text}</>;
   },
 }));
@@ -79,6 +83,8 @@ const video = {
   ],
 } as unknown as VideoData;
 
+/** What the server lists. */
+let listed: Comment[];
 /** Requests other than GET, in order. */
 let sent: Array<{ url: string; method: string; body: unknown }>;
 
@@ -88,6 +94,14 @@ function json(data: unknown, status = 200) {
 
 beforeEach(() => {
   sent = [];
+  listed = comments;
+  richText.threadsAtMount = [];
+  polls = [];
+  const every = window.setInterval.bind(window);
+  vi.spyOn(window, 'setInterval').mockImplementation(((callback: () => void, delay?: number) => {
+    if (delay === 10_000) polls.push(callback);
+    return every(callback, delay);
+  }) as typeof window.setInterval);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -102,7 +116,7 @@ beforeEach(() => {
       }
       if (url.startsWith('/api/projects/project-1/videos/video-1')) return json(video);
       if (url.startsWith('/api/versions/version-1/comments') && method === 'GET') {
-        return json({ comments, total: comments.length, hasMore: false });
+        return json({ comments: listed, total: listed.length, hasMore: false });
       }
       if (url.startsWith('/api/versions/version-1/comments')) {
         const body = JSON.parse(String(init?.body));
@@ -114,9 +128,19 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.restoreAllMocks();
   vi.unstubAllGlobals();
 });
 
+let polls: Array<() => void>;
+
+/** The ten second poll, on demand. */
+async function poll() {
+  await act(async () => {
+    for (const callback of polls) callback();
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  });
+}
 async function openPage() {
   const view = render(
     <VideoPageContent mode="dashboard" videoId="video-1" projectId="project-1" />
@@ -248,5 +272,106 @@ describe('comment list of the video page', () => {
 
     expect(within(player).getByText('0:04 / 0:10')).toBeInTheDocument();
     expect(new Set(richText.rendered)).toEqual(new Set(['Comment 2']));
+  });
+
+  it('renders only the thread a poll changed, whatever part of it changed', async () => {
+    await openPage();
+    await poll();
+    expect(richText.rendered).toEqual([]);
+
+    const change = async (index: number, part: Partial<Comment>) => {
+      listed = listed.map((entry) =>
+        entry.id === `comment-${index}` ? { ...entry, ...part } : entry
+      );
+      richText.rendered = [];
+      await poll();
+      return new Set(richText.rendered);
+    };
+    listed = [...listed, comment(5)];
+    await poll();
+    expect(richText.rendered).toEqual(['Comment 5']);
+
+    // Neither of these two touches the comment row itself.
+    const author = { id: 'user-1', name: 'Renamed', image: null };
+    expect(await change(3, { author })).toEqual(new Set(['Comment 3']));
+    expect(within(threadOf('Comment 3')).getByText('Renamed')).toBeInTheDocument();
+    const tag = { id: 'tag-1', name: 'Urgent', color: '#ff0000' };
+    expect(await change(4, { tag })).toEqual(new Set(['Comment 4']));
+    expect(within(threadOf('Comment 4')).getByText('Urgent')).toBeInTheDocument();
+
+    const replies = [{ ...comment(60), id: 'reply-2', content: 'Reply 2' }];
+    expect(await change(2, { replies })).toEqual(new Set(['Comment 2', 'Reply 2']));
+    expect(await change(1, { replies: [] })).toEqual(new Set(['Comment 1']));
+    expect(screen.queryByText('Reply 1')).not.toBeInTheDocument();
+
+    listed = listed.filter((entry) => entry.id !== 'comment-4');
+    await poll();
+    expect(screen.queryByText('Comment 4')).not.toBeInTheDocument();
+  });
+
+  it('renders no other thread when a comment is sent and saved', async () => {
+    await openPage();
+    fireEvent.change(screen.getByPlaceholderText('Add a comment...'), {
+      target: { value: 'New note' },
+    });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add comment' }));
+    });
+
+    expect(sent.some((request) => request.url === '/api/versions/version-1/comments')).toBe(true);
+    expect(screen.getByText('New note')).toBeInTheDocument();
+    expect(new Set(richText.rendered)).toEqual(new Set(['New note']));
+  });
+
+  it('renders no other thread when a comment or a reply is deleted', async () => {
+    await openPage();
+    const menus = threadOf('Reply 1').querySelectorAll('[aria-haspopup="menu"]');
+    fireEvent.keyDown(menus[1], { key: 'Enter' });
+    const remove = await screen.findByRole('menuitem', { name: 'Delete' });
+    richText.rendered = [];
+    await act(async () => {
+      fireEvent.click(remove);
+    });
+
+    expect(sent.map((request) => `${request.method} ${request.url}`)).toContain(
+      'DELETE /api/comments/reply-1'
+    );
+    // The page has no DELETE answer in this test, so the reply comes back; its thread is the
+    // only one either step may render.
+    expect(new Set(richText.rendered)).toEqual(new Set(['Comment 1', 'Reply 1']));
+  });
+
+  it('leaves the list alone when playback starts and stops', async () => {
+    const { media } = await openPage();
+    act(() => void fireEvent(media, new Event('play')));
+    act(() => void fireEvent(media, new Event('pause')));
+    expect(richText.rendered).toEqual([]);
+  });
+
+  it('mounts the top of a long list first and then the rest, each thread once', async () => {
+    listed = Array.from({ length: 60 }, (_, index) => comment(index + 1));
+    render(<VideoPageContent mode="dashboard" videoId="video-1" projectId="project-1" />);
+    await screen.findByText('Comment 60');
+
+    expect(richText.rendered).toEqual(listed.map((entry) => entry.content));
+    expect(richText.threadsAtMount.slice(0, 20)).toEqual(Array(20).fill(20));
+    expect(richText.threadsAtMount.slice(20)).toEqual(Array(40).fill(60));
+    expect(
+      [...document.querySelectorAll('.group.rounded-lg p.text-sm')].map((node) => node.textContent)
+    ).toEqual(listed.map((entry) => entry.content));
+  });
+
+  it('keeps every thread mounted when a short list grows past the first step', async () => {
+    listed = Array.from({ length: 20 }, (_, index) => comment(index + 10));
+    render(<VideoPageContent mode="dashboard" videoId="video-1" projectId="project-1" />);
+    await screen.findByText('Comment 29');
+    fireEvent.click(within(threadOf('Comment 29')).getByRole('button', { name: 'Reply' }));
+    const box = within(threadOf('Comment 29')).getByPlaceholderText('Write a reply...');
+
+    // An earlier timestamp, so the last thread moves behind the twentieth place.
+    listed = [comment(1), ...listed];
+    await poll();
+    expect(screen.getByText('Comment 1')).toBeInTheDocument();
+    expect(within(threadOf('Comment 29')).getByPlaceholderText('Write a reply...')).toBe(box);
   });
 });

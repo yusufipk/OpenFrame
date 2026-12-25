@@ -4,6 +4,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { Comment, CommentTag, Version, VideoData } from '@/components/video-page/types';
 import { versionCommentsPath } from '@/lib/client/version-comments';
 
+/**
+ * The list the server just sent, with the objects already on the page for every thread that did
+ * not change. A poll brings the whole list whenever anything in it moved, and a thread renders
+ * again when its object is a new one. The whole comment is compared and not its update time,
+ * which a renamed author or tag leaves as it was.
+ */
+function keepUnchangedThreads(current: Comment[], incoming: Comment[]): Comment[] {
+  const known = new Map(current.map((comment) => [comment.id, comment]));
+  return incoming.map((comment) => {
+    const shown = known.get(comment.id);
+    return shown && JSON.stringify(shown) === JSON.stringify(comment) ? shown : comment;
+  });
+}
+
 interface UseVideoPageDataParams {
   mode: 'dashboard' | 'watch';
   videoId: string;
@@ -79,7 +93,11 @@ export function useVideoPageData({ mode, videoId, propProjectId }: UseVideoPageD
         ...prev,
         versions: prev.versions.map((version) =>
           version.id === versionId
-            ? { ...version, comments: commentsList, _count: { comments: totalComments } }
+            ? {
+                ...version,
+                comments: keepUnchangedThreads(version.comments, commentsList),
+                _count: { comments: totalComments },
+              }
             : version
         ),
       };
