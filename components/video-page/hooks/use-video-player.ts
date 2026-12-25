@@ -1564,7 +1564,7 @@ export function useVideoPlayer({
   // Read through a ref: every comment thread takes this handler, and one that changed with
   // `isPlaying` rendered all of them on each play and pause.
   const isPlayingRef = useRef(isPlaying);
-  useEffect(() => {
+  useLayoutEffect(() => {
     isPlayingRef.current = isPlaying;
   }, [isPlaying]);
 

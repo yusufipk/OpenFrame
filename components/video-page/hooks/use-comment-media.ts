@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { downloadAudioAsWav } from '@/lib/client/download-file';
 
@@ -19,9 +19,10 @@ export function useCommentMedia() {
   const voiceRafRef = useRef<number | null>(null);
   const voiceKnownDurationRef = useRef<number>(0);
   // What `playVoice` needs to know about the current state. Every comment thread takes that
-  // handler, so it must not change when a voice note starts, ends or changes speed.
+  // handler, so it must not change when a voice note starts, ends or changes speed. Kept in step
+  // before the screen changes, so a click on what it now shows never meets the state before it.
   const playbackRef = useRef({ playingVoiceId, voicePlaybackRate });
-  useEffect(() => {
+  useLayoutEffect(() => {
     playbackRef.current = { playingVoiceId, voicePlaybackRate };
   }, [playingVoiceId, voicePlaybackRate]);
 
