@@ -29,6 +29,7 @@ import { Readable } from 'node:stream';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
 import type { Project, User, Video, VideoVersion, Workspace } from '@prisma/client';
+import { db } from '@/lib/db';
 import { createShareSessionValue, getShareSessionCookieName } from '@/lib/share-session';
 import { POST as uploadImage } from '@/app/api/upload/image/route';
 import { POST as uploadAudio } from '@/app/api/upload/audio/route';
@@ -477,6 +478,43 @@ describe('GET /api/upload/image/[filename]', () => {
     expect(response.status).toBe(200);
     await expect(response.text()).resolves.toBe(STORED_BYTES);
     expect(sentKey()).toBe(`images/${second}`);
+  });
+
+  // Comments from before images had a table of their own name theirs in `imageUrl` only.
+  it('serves an image only the comment itself names', async () => {
+    const fixture = await seedMedia();
+    const legacy = uniqueFilename('png');
+    const comment = await createComment({ versionId: fixture.version.id });
+    await db.comment.update({
+      where: { id: comment.id },
+      data: { imageUrl: `/api/upload/image/${legacy}` },
+    });
+    signedInAs(await createUser());
+    expect((await serve(legacy)).status).toBe(403);
+    signedInAs(fixture.owner);
+    expect((await serve(legacy)).status).toBe(200);
+    expect(sentKey()).toBe(`images/${legacy}`);
+  });
+
+  it('refuses everybody once comments on two videos name the same image', async () => {
+    const fixture = await seedMedia();
+    const other = await seedMedia({ ownerUser: fixture.owner });
+    const shared = uniqueFilename('png');
+    const comment = await createComment({ versionId: fixture.version.id });
+    await db.comment.update({
+      where: { id: comment.id },
+      data: { imageUrl: `/api/upload/image/${shared}` },
+    });
+    signedInAs(fixture.owner);
+    expect((await serve(shared)).status).toBe(200);
+    r2Send.mockClear();
+    await createComment({
+      versionId: other.version.id,
+      imageUrls: [`/api/upload/image/${uniqueFilename('png')}`, `/api/upload/image/${shared}`],
+    });
+
+    expect((await serve(shared)).status).toBe(403);
+    expect(r2Send).not.toHaveBeenCalled();
   });
 
   // The sandboxing headers are the reason a stored .png that is really an HTML
