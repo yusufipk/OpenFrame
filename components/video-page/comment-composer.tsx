@@ -1,6 +1,6 @@
 'use client';
 
-import { memo, type ReactNode, type RefObject } from 'react';
+import { memo, useSyncExternalStore, type ReactNode, type RefObject } from 'react';
 import Link from 'next/link';
 import { Image as ImageIcon, Loader2, Mic, Pause, Pencil, Play, Send, Tag, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -16,6 +16,9 @@ import { ImageAttachmentStrip } from '@/components/video-page/image-attachments'
 import { MAX_COMMENT_IMAGES } from '@/lib/comment-images';
 import { MentionTextarea } from '@/components/video-page/mention-textarea';
 import type { CommentTag, VideoAsset } from '@/components/video-page/types';
+
+// The platform is stable for the lifetime of the page.
+const subscribe = () => () => {};
 
 interface CommentComposerProps {
   uploading?: boolean;
@@ -112,6 +115,14 @@ export const CommentComposer = memo(function CommentComposer({
   liveReviewActive = false,
   liveDrawingControls,
 }: CommentComposerProps) {
+  const submitHint = useSyncExternalStore(
+    subscribe,
+    () =>
+      /^(Mac|iPhone|iPad|iPod)/.test(navigator.platform)
+        ? 'Cmd+Enter to submit'
+        : 'Ctrl+Enter to submit',
+    () => 'Ctrl/Cmd+Enter to submit'
+  );
   const rangeButtonLabel =
     commentRangeStart === null || commentRangeEnd !== null ? 'Set In' : 'Set Out';
   const hasCommentRange = commentRangeStart !== null;
@@ -424,7 +435,7 @@ export const CommentComposer = memo(function CommentComposer({
             </div>
           </div>
           <p className="hidden text-xs text-muted-foreground mt-2 lg:block">
-            {uploading ? 'Posted when the upload finishes.' : 'Cmd+Enter to submit'}
+            {uploading ? 'Posted when the upload finishes.' : submitHint}
           </p>
         </>
       )}
