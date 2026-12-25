@@ -160,6 +160,29 @@ describe('parseSubtitleCues', () => {
     expect(parseSubtitleCues(serializeWebVtt(cues))).toHaveLength(1);
   });
 
+  it.each(['Welcome to the Q&A', 'She works at AT&T', 'Rock &'])(
+    'keeps a cue that ends in an ampersand word: %s',
+    (line) => {
+      const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+      expect(cues[0].text).toBe(line);
+    }
+  );
+
+  it('keeps an ampersand word that ends exactly at the length cap', () => {
+    const line = `${'a'.repeat(497)}Q&A`;
+    const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+    expect(cues[0].text).toBe(line);
+  });
+
+  it.each([497, 498, 499])(
+    'drops an escape the length cap cut in half after %i characters',
+    (n) => {
+      const line = `<${'a'.repeat(n - 4)}<b`;
+      const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+      expect(cues[0].text).toBe(`&lt;${'a'.repeat(n - 4)}`);
+    }
+  );
+
   it('stops at the cue ceiling', () => {
     const lines: string[] = [];
     for (let index = 0; index < MAX_SUBTITLE_CUES + 10; index += 1) {
