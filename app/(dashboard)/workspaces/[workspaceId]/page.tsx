@@ -1,4 +1,4 @@
-import { visibleVideoWhere } from '@/lib/content-access';
+import { countVisibleVideos } from '@/lib/project-video-counts';
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import {
@@ -84,9 +84,7 @@ export default async function WorkspacePage({ params, searchParams }: WorkspaceP
         skip,
         take: pageSize,
         include: {
-          _count: {
-            select: { videos: { where: visibleVideoWhere(session?.user?.id) }, members: true },
-          },
+          _count: { select: { members: true } },
         },
       },
       _count: { select: { projects: true, members: true } },
@@ -109,6 +107,11 @@ export default async function WorkspacePage({ params, searchParams }: WorkspaceP
   if (!access.hasAccess || (!isOwner && !isMember)) {
     redirect('/dashboard');
   }
+
+  const videoCounts = await countVisibleVideos(
+    workspace.projects.map((project) => project.id),
+    session.user.id
+  );
 
   const totalPages = Math.ceil(workspace._count.projects / pageSize);
 
@@ -209,7 +212,7 @@ export default async function WorkspacePage({ params, searchParams }: WorkspaceP
                         <Users className="h-3.5 w-3.5" />
                         {project._count.members + 1}
                       </span>
-                      <span>{project._count.videos} videos</span>
+                      <span>{videoCounts.get(project.id) ?? 0} videos</span>
                     </div>
                   </CardContent>
                 </Card>

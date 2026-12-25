@@ -1,5 +1,5 @@
 import { getSession, withApiToken } from '@/lib/api-tokens';
-import { visibleVideoWhere } from '@/lib/content-access';
+import { countVisibleVideos } from '@/lib/project-video-counts';
 import { NextRequest } from 'next/server';
 import { db } from '@/lib/db';
 import { checkWorkspaceAccess } from '@/lib/auth';
@@ -54,9 +54,7 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
           skip: offset,
           take: limit,
           include: {
-            _count: {
-              select: { videos: { where: visibleVideoWhere(session?.user?.id) }, members: true },
-            },
+            _count: { select: { members: true } },
           },
         },
         _count: { select: { projects: true, members: true } },
@@ -75,7 +73,18 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       return apiErrors.forbidden('Access denied');
     }
 
-    const response = successResponse(workspace);
+    const videoCounts = await countVisibleVideos(
+      workspace.projects.map((project) => project.id),
+      session.user.id
+    );
+
+    const response = successResponse({
+      ...workspace,
+      projects: workspace.projects.map((project) => ({
+        ...project,
+        _count: { videos: videoCounts.get(project.id) ?? 0, members: project._count.members },
+      })),
+    });
     return withCacheControl(response, 'private, no-store');
   } catch (error) {
     logError('Error fetching workspace:', error);

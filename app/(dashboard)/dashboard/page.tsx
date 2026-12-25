@@ -1,4 +1,4 @@
-import { visibleVideoWhere } from '@/lib/content-access';
+import { countVisibleVideos } from '@/lib/project-video-counts';
 import { auth } from '@/lib/auth';
 import { redirect } from 'next/navigation';
 import { db } from '@/lib/db';
@@ -127,12 +127,7 @@ export default async function DashboardPage({
         workspace: {
           select: { id: true, name: true },
         },
-        _count: {
-          select: {
-            videos: { where: visibleVideoWhere(session?.user?.id) },
-            members: true,
-          },
-        },
+        _count: { select: { members: true } },
       },
       orderBy: { updatedAt: orderByDirection },
     }),
@@ -140,6 +135,11 @@ export default async function DashboardPage({
       where: queryWhere,
     }),
   ]);
+
+  const videoCounts = await countVisibleVideos(
+    projects.map((p) => p.id),
+    session.user.id
+  );
 
   const totalPages = Math.ceil(totalProjects / pageSize);
 
@@ -152,7 +152,7 @@ export default async function DashboardPage({
     workspaceId: p.workspace?.id ?? null,
     workspaceName: p.workspace?.name ?? null,
     memberCount: p._count.members + 1,
-    videoCount: p._count.videos,
+    videoCount: videoCounts.get(p.id) ?? 0,
   }));
 
   return (
