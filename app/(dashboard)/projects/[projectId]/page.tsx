@@ -1,12 +1,6 @@
-import {
-  checkFolderAccess,
-  listedFolderWhere,
-  listedVideoWhere,
-  publicListingRoot,
-  visibleFolderWhere,
-  visibleVideoWhere,
-} from '@/lib/content-access';
+import { checkFolderAccess, publicListingRoot } from '@/lib/content-access';
 import { folderSubtree } from '@/lib/content-mutations';
+import { projectContentReach } from '@/lib/project-content-reach';
 import Link from 'next/link';
 import { Suspense } from 'react';
 import { notFound, redirect } from 'next/navigation';
@@ -83,6 +77,7 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
   const all = resolvedSearchParams.view === 'all';
   const page = Math.max(1, Number(resolvedSearchParams?.page) || 1);
   const sortOrder = parseProjectContentSort(resolvedSearchParams.sort);
+  const userId = session?.user?.id;
   const pageSize = 21;
   const skip = (page - 1) * pageSize;
 
@@ -103,74 +98,11 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
     notFound();
   }
 
-  const projectAccess = await checkProjectAccess(project, session?.user?.id);
-  const access = await checkFolderAccess(projectId, folderId, session?.user?.id);
+  const [projectAccess, access] = await Promise.all([
+    checkProjectAccess(project, userId),
+    checkFolderAccess(projectId, folderId, userId),
+  ]);
   if (!access) notFound();
-  // Public folder reach adds nothing for a viewer with project access, so only a viewer
-  // without it pays for working out which public subtree they opened.
-  const openedSubtree =
-    folderId && !projectAccess.hasAccess
-      ? await folderSubtree(db, projectId, await publicListingRoot(folderId))
-      : [];
-  const listedFolders = projectAccess.hasAccess
-    ? visibleFolderWhere(session?.user?.id)
-    : listedFolderWhere(session?.user?.id, openedSubtree);
-  const listedVideos = projectAccess.hasAccess
-    ? visibleVideoWhere(session?.user?.id)
-    : listedVideoWhere(session?.user?.id, openedSubtree);
-  const folders = await db.projectFolder.findMany({
-    where: { projectId, AND: listedFolders },
-    orderBy: projectFolderOrderBy(sortOrder),
-    include: {
-      _count: {
-        // Count direct children using the same visibility rules as the video list.
-        select: { videos: { where: listedVideos } },
-      },
-    },
-  });
-  const editableFolders = await db.projectFolder.findMany({
-    where: { projectId, AND: visibleFolderWhere(session?.user?.id, true) },
-    select: { id: true },
-  });
-  const editableIds = new Set(editableFolders.map((f) => f.id));
-  const visibleIds = new Set(folders.map((f) => f.id));
-  const folderEntries = folders.map((f) => ({
-    id: f.id,
-    name: f.name,
-    accessMode: f.accessMode,
-    parentId: f.parentId && visibleIds.has(f.parentId) ? f.parentId : null,
-    canEdit: editableIds.has(f.id),
-    videoCount: f._count.videos,
-  }));
-  const videoWhere = {
-    projectId,
-    AND: listedVideos,
-    ...(!all ? { folderId } : {}),
-  };
-
-  // Check access
-  const isOwner = session?.user?.id === project.ownerId;
-
-  // Check workspace membership
-  let workspaceRole: string | null = null;
-  if (session?.user?.id) {
-    const wsMember = await db.workspaceMember.findUnique({
-      where: {
-        workspaceId_userId: {
-          workspaceId: project.workspaceId,
-          userId: session.user.id,
-        },
-      },
-    });
-    const ws = await db.workspace.findUnique({
-      where: { id: project.workspaceId },
-      select: { ownerId: true },
-    });
-    if (ws?.ownerId === session.user.id || wsMember) {
-      workspaceRole = ws?.ownerId === session.user.id ? 'OWNER' : wsMember?.role || null;
-    }
-  }
-
   if (!access.hasAccess) {
     if (!session?.user?.id) {
       redirect('/login');
@@ -178,26 +110,60 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
     redirect('/dashboard');
   }
 
-  // Fetch videos separately utilizing bounds
-  const [paginatedVideos, totalVideos, allVideoIds] = await Promise.all([
+  // Public folder reach adds nothing for a viewer with project access, so only a viewer
+  // without it pays for working out which public subtree they opened.
+  const openedSubtree =
+    folderId && !projectAccess.hasAccess
+      ? await folderSubtree(db, projectId, await publicListingRoot(folderId))
+      : [];
+
+  const [folders, wsMember, ws] = await Promise.all([
+    db.projectFolder.findMany({
+      where: { projectId },
+      orderBy: projectFolderOrderBy(sortOrder),
+      select: {
+        id: true,
+        name: true,
+        parentId: true,
+        accessMode: true,
+        members: { where: { userId: userId ?? '' }, select: { role: true } },
+      },
+    }),
+    userId
+      ? db.workspaceMember.findUnique({
+          where: { workspaceId_userId: { workspaceId: project.workspaceId, userId } },
+        })
+      : null,
+    userId
+      ? db.workspace.findUnique({
+          where: { id: project.workspaceId },
+          select: { ownerId: true },
+        })
+      : null,
+  ]);
+
+  const reach = projectContentReach(folders, projectAccess, userId, openedSubtree);
+  const videoWhere = {
+    projectId,
+    AND: reach.videoWhere,
+    ...(!all ? { folderId } : {}),
+  };
+
+  // None of these needs another one's result, so the page waits for the slowest and not for
+  // their sum.
+  const [folderCounts, paginatedVideos, allVideoIds] = await Promise.all([
+    // Count direct children using the same visibility rules as the video list.
+    db.video.groupBy({
+      by: ['folderId'],
+      where: { projectId, folderId: { in: [...reach.listed] }, AND: reach.videoWhere },
+      _count: { _all: true },
+    }),
     db.video.findMany({
       where: videoWhere,
       skip,
       take: pageSize,
       orderBy: projectVideoOrderBy(sortOrder),
-      include: {
-        versions: {
-          where: { isActive: true },
-          take: 1,
-          include: {
-            _count: { select: { comments: true } },
-          },
-        },
-        _count: { select: { versions: true } },
-      },
-    }),
-    db.video.count({
-      where: videoWhere,
+      include: { versions: { where: { isActive: true }, take: 1 } },
     }),
     db.video.findMany({
       where: videoWhere,
@@ -206,7 +172,42 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
     }),
   ]);
 
-  const totalPages = Math.ceil(totalVideos / pageSize);
+  // Prisma answers a `_count` inside a list with an aggregate over the whole counted table,
+  // every other account's rows included. Naming the listed rows reads only theirs.
+  const [versionCounts, commentCounts] = await Promise.all([
+    db.videoVersion.groupBy({
+      by: ['videoParentId'],
+      where: { videoParentId: { in: paginatedVideos.map((video) => video.id) } },
+      _count: { _all: true },
+    }),
+    db.comment.groupBy({
+      by: ['versionId'],
+      where: {
+        versionId: {
+          in: paginatedVideos.flatMap((video) => video.versions.map((version) => version.id)),
+        },
+      },
+      _count: { _all: true },
+    }),
+  ]);
+  const videosInFolder = new Map(folderCounts.map((row) => [row.folderId, row._count._all]));
+  const versionsOfVideo = new Map(versionCounts.map((row) => [row.videoParentId, row._count._all]));
+  const commentsOnVersion = new Map(commentCounts.map((row) => [row.versionId, row._count._all]));
+
+  const folderEntries = folders
+    .filter((f) => reach.listed.has(f.id))
+    .map((f) => ({
+      id: f.id,
+      name: f.name,
+      accessMode: f.accessMode,
+      parentId: f.parentId && reach.listed.has(f.parentId) ? f.parentId : null,
+      canEdit: reach.editable.has(f.id),
+      videoCount: videosInFolder.get(f.id) ?? 0,
+    }));
+  const isOwner = userId === project.ownerId;
+  const workspaceRole = userId && ws?.ownerId === userId ? 'OWNER' : wsMember?.role || null;
+
+  const totalPages = Math.ceil(allVideoIds.length / pageSize);
 
   // Transform videos for VideoCard component
   const videos = paginatedVideos.map((video) => {
@@ -220,8 +221,8 @@ async function ProjectContent({ params, searchParams }: ProjectPageProps) {
           activeVersion?.thumbnailUrl,
           activeVersion?.providerId === 'bunny' ? activeVersion.videoId : null
         ) || 'https://via.placeholder.com/320x180?text=No+Thumbnail',
-      currentVersion: video._count.versions,
-      commentCount: activeVersion?._count.comments || 0,
+      currentVersion: versionsOfVideo.get(video.id) ?? 0,
+      commentCount: (activeVersion && commentsOnVersion.get(activeVersion.id)) || 0,
       duration: formatDuration(activeVersion?.duration),
       lastUpdated: formatRelativeTime(video.updatedAt),
       updatedAt: video.updatedAt.toISOString(),

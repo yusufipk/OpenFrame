@@ -1561,6 +1561,13 @@ export function useVideoPlayer({
     };
   }, [videoRef, isReady, activeVersionId, dismissAnnotation]);
 
+  // Read through a ref: every comment thread takes this handler, and one that changed with
+  // `isPlaying` rendered all of them on each play and pause.
+  const isPlayingRef = useRef(isPlaying);
+  useLayoutEffect(() => {
+    isPlayingRef.current = isPlaying;
+  }, [isPlaying]);
+
   const handleSeekToTimestamp = useCallback(
     (
       timestamp: number,
@@ -1578,7 +1585,7 @@ export function useVideoPlayer({
         const wasPlayingBeforeSeek =
           typeof playerState === 'number'
             ? playerState === ytPlayingState || playerState === ytBufferingState
-            : isPlaying;
+            : isPlayingRef.current;
         const hasRangeEnd = options?.timestampEnd !== undefined && options.timestampEnd !== null;
         const shouldPauseAfterSeek = !!annotation || options?.pauseAfterSeek || hasRangeEnd;
 
@@ -1603,7 +1610,7 @@ export function useVideoPlayer({
         setViewingAnnotation(null);
       }
     },
-    [isPlaying, playbackLocked, playerRef, setViewingAnnotation]
+    [playbackLocked, playerRef, setViewingAnnotation]
   );
 
   const handleMuteToggle = useCallback(() => {

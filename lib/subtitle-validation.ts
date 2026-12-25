@@ -102,6 +102,9 @@ export function sanitizeSubtitleLabel(value: unknown, fallback: string): string 
  * valid file is never mangled by a legacy codepage.
  */
 export function decodeSubtitleBuffer(buffer: Uint8Array): string | null {
+  // windows-1254 accepts any bytes, so UTF-16 has to be recognised by its byte order mark first.
+  if (buffer[0] === 0xff && buffer[1] === 0xfe) return new TextDecoder('utf-16le').decode(buffer);
+  if (buffer[0] === 0xfe && buffer[1] === 0xff) return new TextDecoder('utf-16be').decode(buffer);
   for (const encoding of ['utf-8', 'windows-1254', 'windows-1252']) {
     try {
       const decoded = new TextDecoder(encoding, { fatal: true }).decode(buffer);
@@ -233,12 +236,13 @@ export function parseSubtitleCues(input: string): SubtitleCue[] {
 
     if (timing.end <= timing.start) continue;
     // The cap can land inside an escape the sanitiser wrote, so a dangling `&lt` tail is
-    // trimmed rather than left for the parser to render as text.
-    const text = textLines
-      .join('\n')
-      .slice(0, MAX_CUE_TEXT_LENGTH)
-      .replace(/&[a-z]{0,5}$/i, '')
-      .trim();
+    // trimmed rather than left for the parser to render as text. An uncapped cue is left
+    // alone: there the same tail is the author's own, as in `Q&A`.
+    let text = textLines.join('\n');
+    if (text.length > MAX_CUE_TEXT_LENGTH) {
+      text = text.slice(0, MAX_CUE_TEXT_LENGTH).replace(/&[a-z]{0,5}$/i, '');
+    }
+    text = text.trim();
     if (!text) continue;
 
     cues.push({ start: timing.start, end: timing.end, text });

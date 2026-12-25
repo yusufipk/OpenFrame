@@ -10,6 +10,7 @@ import { buildCleanupWarnings, logCleanupWarnings } from '@/lib/cleanup-warnings
 import { apiErrors, successResponse, withCacheControl } from '@/lib/api-response';
 import { withSignedThumbnail } from '@/lib/bunny-cdn-token';
 import { logError } from '@/lib/logger';
+import { countCommentsByVersion, countVersionsByVideo } from '@/lib/version-counts';
 import { normalizeBrandColor, toProjectBranding, withoutBrandKeys } from '@/lib/project-branding';
 
 type RouteParams = { params: Promise<{ projectId: string }> };
@@ -65,10 +66,8 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
                 videoId: true,
                 duration: true,
                 versionNumber: true,
-                _count: { select: { comments: true } },
               },
             },
-            _count: { select: { versions: true } },
           },
         },
         _count: {
@@ -90,11 +89,21 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
       return apiErrors.forbidden('Access denied');
     }
 
+    const [commentCounts, versionCounts] = await Promise.all([
+      countCommentsByVersion(
+        project.videos.flatMap((video) => video.versions.map((version) => version.id))
+      ),
+      countVersionsByVideo(project.videos.map((video) => video.id)),
+    ]);
     const response = successResponse({
       ...withoutBrandKeys(project),
       videos: project.videos.map((video) => ({
         ...video,
-        versions: video.versions.map((version) => withSignedThumbnail(version)),
+        versions: video.versions.map((version) => ({
+          ...withSignedThumbnail(version),
+          _count: { comments: commentCounts.get(version.id) ?? 0 },
+        })),
+        _count: { versions: versionCounts.get(video.id) ?? 0 },
       })),
       branding: toProjectBranding(project.id, project),
     });

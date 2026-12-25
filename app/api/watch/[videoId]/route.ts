@@ -10,6 +10,7 @@ import { getShareSessionFromRequest } from '@/lib/share-session';
 import { canDownloadProjectMedia } from '@/lib/project-download';
 import { getGuestIdentityFromRequest } from '@/lib/guest-identity';
 import { logError } from '@/lib/logger';
+import { countCommentsByVersion } from '@/lib/version-counts';
 import { toProjectBranding } from '@/lib/project-branding';
 
 type RouteParams = { params: Promise<{ videoId: string }> };
@@ -95,7 +96,6 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
                       },
                     },
                   },
-                  _count: { select: { comments: true } },
                 },
               }
             : {
@@ -110,7 +110,6 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
                   originalUrl: true,
                   title: true,
                   isActive: true,
-                  _count: { select: { comments: true } },
                 },
               }),
         },
@@ -122,7 +121,10 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     }
 
     // Check access including workspace membership
-    const access = await checkVideoAccess(video.id, session?.user?.id);
+    const [access, commentCounts] = await Promise.all([
+      checkVideoAccess(video.id, session?.user?.id),
+      countCommentsByVersion(video.versions.map((version) => version.id)),
+    ]);
     const shareSession = getShareSessionFromRequest(request, video.id);
     const shareAccess = shareSession
       ? await validateShareLinkAccess({
@@ -151,7 +153,10 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
     const isProjectOwner = viewerUserId === project.ownerId;
 
     const versions = videoData.versions.map((unsignedVersion) => {
-      const version = withSignedThumbnail(unsignedVersion);
+      const version = {
+        ...withSignedThumbnail(unsignedVersion),
+        _count: { comments: commentCounts.get(unsignedVersion.id) ?? 0 },
+      };
       if (!('comments' in version)) {
         return version;
       }

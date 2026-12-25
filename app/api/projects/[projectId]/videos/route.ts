@@ -25,6 +25,7 @@ import {
 import { finalizeR2VideoUpload } from '@/lib/r2-video-finalize';
 import { UPLOAD_RESERVATION_PURPOSES } from '@/lib/storage-quota';
 import { logError } from '@/lib/logger';
+import { countCommentsByVersion, countVersionsByVideo } from '@/lib/version-counts';
 import { eventKey, recordEvent } from '@/lib/analytics/record';
 
 type RouteParams = { params: Promise<{ projectId: string }> };
@@ -70,17 +71,25 @@ async function handleGet(request: NextRequest, { params }: RouteParams) {
             videoId: true,
             duration: true,
             versionNumber: true,
-            _count: { select: { comments: true } },
           },
         },
-        _count: { select: { versions: true } },
       },
     });
 
+    const [commentCounts, versionCounts] = await Promise.all([
+      countCommentsByVersion(
+        videos.flatMap((video) => video.versions.map((version) => version.id))
+      ),
+      countVersionsByVideo(videos.map((video) => video.id)),
+    ]);
     const response = successResponse({
       videos: videos.map((video) => ({
         ...video,
-        versions: video.versions.map((version) => withSignedThumbnail(version)),
+        versions: video.versions.map((version) => ({
+          ...withSignedThumbnail(version),
+          _count: { comments: commentCounts.get(version.id) ?? 0 },
+        })),
+        _count: { versions: versionCounts.get(video.id) ?? 0 },
       })),
     });
     return withCacheControl(response, 'private, no-store');

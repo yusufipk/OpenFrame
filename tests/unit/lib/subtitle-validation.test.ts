@@ -18,6 +18,11 @@ function encode(text: string): Uint8Array {
   return new TextEncoder().encode(text);
 }
 
+function encodeUtf16(text: string, encoding: 'utf-16le' | 'utf-16be'): Uint8Array {
+  const bytes = Buffer.from(`\uFEFF${text}`, 'utf16le');
+  return new Uint8Array(encoding === 'utf-16le' ? bytes : bytes.swap16());
+}
+
 describe('getSubtitleExtension', () => {
   it('accepts the two subtitle formats and nothing else', () => {
     expect(getSubtitleExtension('cut.srt')).toBe('srt');
@@ -61,6 +66,10 @@ describe('sanitizeSubtitleLabel', () => {
 describe('decodeSubtitleBuffer', () => {
   it('reads UTF-8 and drops the byte order mark', () => {
     expect(decodeSubtitleBuffer(encode('\uFEFFmerhaba'))).toBe('merhaba');
+  });
+
+  it.each(['utf-16le', 'utf-16be'] as const)('reads %s by its byte order mark', (encoding) => {
+    expect(decodeSubtitleBuffer(encodeUtf16('İstanbul ığdır', encoding))).toBe('İstanbul ığdır');
   });
 
   it('falls back to a legacy codepage rather than rejecting the file', () => {
@@ -160,6 +169,29 @@ describe('parseSubtitleCues', () => {
     expect(parseSubtitleCues(serializeWebVtt(cues))).toHaveLength(1);
   });
 
+  it.each(['Welcome to the Q&A', 'She works at AT&T', 'Rock &'])(
+    'keeps a cue that ends in an ampersand word: %s',
+    (line) => {
+      const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+      expect(cues[0].text).toBe(line);
+    }
+  );
+
+  it('keeps an ampersand word that ends exactly at the length cap', () => {
+    const line = `${'a'.repeat(497)}Q&A`;
+    const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+    expect(cues[0].text).toBe(line);
+  });
+
+  it.each([497, 498, 499])(
+    'drops an escape the length cap cut in half after %i characters',
+    (n) => {
+      const line = `<${'a'.repeat(n - 4)}<b`;
+      const cues = parseSubtitleCues(['00:00:01,000 --> 00:00:02,000', line, ''].join('\n'));
+      expect(cues[0].text).toBe(`&lt;${'a'.repeat(n - 4)}`);
+    }
+  );
+
   it('stops at the cue ceiling', () => {
     const lines: string[] = [];
     for (let index = 0; index < MAX_SUBTITLE_CUES + 10; index += 1) {
@@ -178,6 +210,17 @@ describe('normalizeSubtitleFile', () => {
       ok: true,
       cueCount: 1,
       vtt: 'WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nMerhaba\n',
+    });
+  });
+
+  it.each(['utf-16le', 'utf-16be'] as const)('converts a %s SRT file', (encoding) => {
+    const result = normalizeSubtitleFile(
+      encodeUtf16('1\r\n00:00:01,500 --> 00:00:02,000\r\nGünaydın İstanbul\r\n\r\n', encoding)
+    );
+    expect(result).toEqual({
+      ok: true,
+      cueCount: 1,
+      vtt: 'WEBVTT\n\n00:00:01.500 --> 00:00:02.000\nGünaydın İstanbul\n',
     });
   });
 

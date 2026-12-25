@@ -8,13 +8,13 @@ export type ContentRole = 'ADMIN' | 'COMMENTATOR';
 export type ContentMode = 'INHERIT' | 'RESTRICTED' | 'PUBLIC';
 export const MAX_FOLDER_DEPTH = 10;
 
+/** Who the project itself admits. Billing is not part of it: both filters below require it first. */
 function projectAudience(
   userId?: string,
   manage = false,
   includePublic = true
 ): Prisma.ProjectWhereInput {
   return {
-    workspace: { owner: buildBillingAccessWhereInput() },
     OR: [
       ...(!manage && includePublic ? [{ visibility: 'PUBLIC' as const }] : []),
       ...(userId
@@ -33,44 +33,68 @@ function projectAudience(
   };
 }
 
-/**
- * No folder above this one is restricted. Public reach stops at a restricted folder, the
- * same boundary guest share links keep (see `videoIsRestricted`).
- */
-function openToRoot(depth: number): Prisma.ProjectFolderWhereInput {
-  if (depth <= 0) return { id: { in: [] } };
+// Modes that let access from the folder above through. RESTRICTED cuts it off.
+const OPEN_MODES: ContentMode[] = ['INHERIT', 'PUBLIC'];
+const NO_FOLDER: Prisma.ProjectFolderWhereInput = { id: { in: [] } };
+
+/** Neither this folder nor any folder above it is restricted. */
+function openToRoot(depth = MAX_FOLDER_DEPTH): Prisma.ProjectFolderWhereInput {
+  if (depth <= 0) return NO_FOLDER;
+  return {
+    accessMode: { in: OPEN_MODES },
+    OR: [{ parentId: null }, { parent: openToRoot(depth - 1) }],
+  };
+}
+
+/** The viewer is a member of this folder, or of one above it with no restriction between. */
+function memberReach(
+  userId: string,
+  manage: boolean,
+  depth = MAX_FOLDER_DEPTH
+): Prisma.ProjectFolderWhereInput {
+  if (depth <= 0) return NO_FOLDER;
   return {
     OR: [
-      { parentId: null },
-      { parent: { accessMode: { not: 'RESTRICTED' }, ...openToRoot(depth - 1) } },
+      { members: { some: { userId, ...(manage ? { role: 'ADMIN' as const } : {}) } } },
+      { accessMode: { in: OPEN_MODES }, parent: memberReach(userId, manage, depth - 1) },
     ],
   };
 }
 
+/** This folder or one above it is public. Says nothing about restrictions on the way up. */
+function publicAtOrAbove(depth = MAX_FOLDER_DEPTH): Prisma.ProjectFolderWhereInput {
+  if (depth <= 0) return NO_FOLDER;
+  return { OR: [{ accessMode: 'PUBLIC' }, { parent: publicAtOrAbove(depth - 1) }] };
+}
+
+/**
+ * Who reaches a folder. Folders inherit from the one above, so a viewer gets in as a member
+ * of any folder up the tree until a restriction cuts it off, or, when nothing up to the root
+ * is restricted, through the project's own audience or a public folder on the way (which
+ * opens to everyone the way a public project does, and never grants management).
+ *
+ * The project's audience is asked for once and not at every level: composite foreign keys
+ * keep a folder, its parents and its videos in one project. Repeating it, and the way to the
+ * root, per level made the statement long enough that planning it took longer than running it.
+ */
 function folderAudience(
   userId: string | undefined,
   manage: boolean,
-  depth: number,
   includePublic = true,
   publicFolders = true
 ): Prisma.ProjectFolderWhereInput {
-  if (depth <= 0) return { id: { in: [] } };
   return {
     OR: [
-      ...(userId
-        ? [{ members: { some: { userId, ...(manage ? { role: 'ADMIN' as const } : {}) } } }]
-        : []),
-      // A public folder opens to everyone the way a public project does, so it follows the
-      // same `includePublic` switch and never grants management.
-      ...(!manage && includePublic && publicFolders
-        ? [{ accessMode: 'PUBLIC' as const, ...openToRoot(depth) }]
-        : []),
+      ...(userId ? [memberReach(userId, manage)] : []),
       {
-        // PUBLIC widens INHERIT, so the people the parent admits keep their access.
-        accessMode: { in: ['INHERIT' as const, 'PUBLIC' as const] },
-        OR: [
-          { parentId: null, project: projectAudience(userId, manage, includePublic) },
-          { parent: folderAudience(userId, manage, depth - 1, includePublic, publicFolders) },
+        AND: [
+          openToRoot(),
+          {
+            OR: [
+              { project: projectAudience(userId, manage, includePublic) },
+              ...(!manage && includePublic && publicFolders ? [publicAtOrAbove()] : []),
+            ],
+          },
         ],
       },
     ],
@@ -95,9 +119,7 @@ export function visibleVideoWhere(
         accessMode: 'INHERIT',
         OR: [
           { folderId: null, project: projectAudience(userId, manage, includePublic) },
-          {
-            folder: folderAudience(userId, manage, MAX_FOLDER_DEPTH, includePublic, publicFolders),
-          },
+          { folder: folderAudience(userId, manage, includePublic, publicFolders) },
         ],
       },
     ],
@@ -113,7 +135,7 @@ export function visibleFolderWhere(
     project: { workspace: { owner: buildBillingAccessWhereInput() } },
     OR: [
       { project: projectAudience(userId, true) },
-      folderAudience(userId, manage, MAX_FOLDER_DEPTH, true, publicFolders),
+      folderAudience(userId, manage, true, publicFolders),
     ],
   };
 }

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { toast } from 'sonner';
 import { downloadAudioAsWav } from '@/lib/client/download-file';
 
@@ -18,6 +18,13 @@ export function useCommentMedia() {
   const audioPlayerRef = useRef<HTMLAudioElement | null>(null);
   const voiceRafRef = useRef<number | null>(null);
   const voiceKnownDurationRef = useRef<number>(0);
+  // What `playVoice` needs to know about the current state. Every comment thread takes that
+  // handler, so it must not change when a voice note starts, ends or changes speed. Kept in step
+  // before the screen changes, so a click on what it now shows never meets the state before it.
+  const playbackRef = useRef({ playingVoiceId, voicePlaybackRate });
+  useLayoutEffect(() => {
+    playbackRef.current = { playingVoiceId, voicePlaybackRate };
+  }, [playingVoiceId, voicePlaybackRate]);
 
   const stopVoiceTracking = useCallback(() => {
     if (voiceRafRef.current) {
@@ -47,7 +54,7 @@ export function useCommentMedia() {
 
   const playVoice = useCallback(
     (commentId: string, voiceUrl: string, knownDuration?: number) => {
-      if (playingVoiceId === commentId) {
+      if (playbackRef.current.playingVoiceId === commentId) {
         if (audioPlayerRef.current) {
           audioPlayerRef.current.pause();
           audioPlayerRef.current = null;
@@ -66,7 +73,7 @@ export function useCommentMedia() {
 
       voiceKnownDurationRef.current = knownDuration || 0;
       const audio = new Audio(voiceUrl);
-      audio.playbackRate = voicePlaybackRate;
+      audio.playbackRate = playbackRef.current.voicePlaybackRate;
       audioPlayerRef.current = audio;
       setPlayingVoiceId(commentId);
       setVoiceProgress(0);
@@ -94,7 +101,7 @@ export function useCommentMedia() {
 
       void audio.play();
     },
-    [playingVoiceId, voicePlaybackRate, startVoiceTracking, stopVoiceTracking]
+    [startVoiceTracking, stopVoiceTracking]
   );
 
   const stopVoice = useCallback(() => {
