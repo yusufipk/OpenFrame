@@ -478,9 +478,7 @@ export function useCommentActions({
                   ? {
                       ...v,
                       comments: v.comments.map((c) =>
-                        c.id === tempId
-                          ? { ...newComment, replies: newComment.replies || [] }
-                          : { ...c, replies: c.replies || [] }
+                        c.id === tempId ? { ...newComment, replies: newComment.replies || [] } : c
                       ),
                     }
                   : v
@@ -953,7 +951,7 @@ export function useCommentActions({
                                 r.id === tempId ? newReply : r
                               ),
                             }
-                          : { ...c, replies: c.replies || [] }
+                          : c
                       ),
                     }
                   : v
@@ -1288,9 +1286,10 @@ export function useCommentActions({
                 annotationData:
                   finalAnnotationData !== undefined ? finalAnnotationData : c.annotationData,
               };
+            if (!c.replies?.some((r) => r.id === commentId)) return c;
             return {
               ...c,
-              replies: (c.replies ?? []).map((r) =>
+              replies: c.replies.map((r) =>
                 r.id === commentId ? { ...r, content: editText.trim(), images: savedImages } : r
               ),
             };
@@ -1390,10 +1389,11 @@ export function useCommentActions({
                   ...v,
                   comments: v.comments
                     .filter((c) => c.id !== commentId)
-                    .map((c) => ({
-                      ...c,
-                      replies: c.replies?.filter((r) => r.id !== commentId) || [],
-                    })),
+                    .map((c) =>
+                      c.replies?.some((r) => r.id === commentId)
+                        ? { ...c, replies: c.replies.filter((r) => r.id !== commentId) }
+                        : c
+                    ),
                 }
               : v
           ),

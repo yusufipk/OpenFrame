@@ -2,7 +2,17 @@
 
 import type { CommentExportFormat, NleExportOptions, NleFormat } from '@/lib/nle-comment-export';
 
-import { memo, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from 'react';
+import {
+  memo,
+  startTransition,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactElement,
+  type ReactNode,
+  type RefObject,
+} from 'react';
 import {
   Clapperboard,
   ChevronDown,
@@ -143,6 +153,23 @@ export interface CommentsPaneProps {
   assetsPane: ReactNode;
 }
 
+/** More threads than the pane shows at once, on any screen. */
+const FIRST_THREADS = 20;
+
+/**
+ * Mounts a long list in two steps. The top of it is on screen at once, and the rest follows by
+ * itself in slices that leave the page free to react, so the player and the composer do not wait
+ * for threads far below. Only the first render of a list is split: a list that grows later keeps
+ * every thread it has, with its menus, editors and focus. Give it a key per version.
+ */
+function ThreadList({ children }: { children: ReactElement[] }) {
+  const [complete, setComplete] = useState(children.length <= FIRST_THREADS);
+  useEffect(() => {
+    if (!complete) startTransition(() => setComplete(true));
+  }, [complete]);
+  return complete ? children : children.slice(0, FIRST_THREADS);
+}
+
 /** Whether an id is this comment's or one of its replies'. */
 function inThread(comment: Comment, id: string | null): boolean {
   return (
@@ -280,6 +307,7 @@ export const CommentsPane = memo(function CommentsPane({
           setEditText,
           editTagId,
           setEditTagId,
+          availableTags,
           editImageUrls,
           editImageFiles,
           removeEditImageUrl,
@@ -569,46 +597,47 @@ export const CommentsPane = memo(function CommentsPane({
                 </p>
               </div>
             ) : (
-              sortedComments.map((comment) => (
-                <CommentThread
-                  key={comment.id}
-                  comment={comment}
-                  uploading={uploading}
-                  isImage={isImage}
-                  edit={inThread(comment, editingCommentId) ? commentEditor : null}
-                  replyEditor={replyingTo === comment.id ? replyEditor : null}
-                  voice={
-                    inThread(comment, playingVoiceId) ||
-                    (playingVoiceId === 'reply-preview' && replyingTo === comment.id)
-                      ? voicePlayback
-                      : null
-                  }
-                  canResolveComments={canResolveComments}
-                  handleResolveComment={handleResolveComment}
-                  handleSeekToTimestamp={handleSeekToTimestamp}
-                  currentUserId={currentUserId}
-                  projectOwnerId={projectOwnerId}
-                  startEditingComment={startEditingComment}
-                  startEditingReply={startEditingReply}
-                  availableTags={availableTags}
-                  handleDeleteComment={handleDeleteComment}
-                  playVoice={playVoice}
-                  downloadVoice={downloadVoice}
-                  downloadingVoiceIds={downloadingVoiceIds}
-                  canDownloadVoiceNotes={canDownloadVoiceNotes}
-                  formatTime={formatTime}
-                  onOpenCommentImage={onOpenCommentImage}
-                  onOpenCommentAudio={onOpenCommentAudio}
-                  attachmentCommentCounts={attachmentCommentCounts}
-                  setReplyingTo={setReplyingTo}
-                  setReplyText={setReplyText}
-                  clearReplyRangeSelection={clearReplyRangeSelection}
-                  assets={assets}
-                  onAssetMentionClick={onAssetMentionClick}
-                  editImageInputRef={editImageInputRef}
-                  replyImageInputRef={replyImageInputRef}
-                />
-              ))
+              <ThreadList key={activeVersion?.id}>
+                {sortedComments.map((comment) => (
+                  <CommentThread
+                    key={comment.id}
+                    comment={comment}
+                    uploading={uploading}
+                    isImage={isImage}
+                    edit={inThread(comment, editingCommentId) ? commentEditor : null}
+                    replyEditor={replyingTo === comment.id ? replyEditor : null}
+                    voice={
+                      inThread(comment, playingVoiceId) ||
+                      (playingVoiceId === 'reply-preview' && replyingTo === comment.id)
+                        ? voicePlayback
+                        : null
+                    }
+                    canResolveComments={canResolveComments}
+                    handleResolveComment={handleResolveComment}
+                    handleSeekToTimestamp={handleSeekToTimestamp}
+                    currentUserId={currentUserId}
+                    projectOwnerId={projectOwnerId}
+                    startEditingComment={startEditingComment}
+                    startEditingReply={startEditingReply}
+                    handleDeleteComment={handleDeleteComment}
+                    playVoice={playVoice}
+                    downloadVoice={downloadVoice}
+                    downloadingVoiceIds={downloadingVoiceIds}
+                    canDownloadVoiceNotes={canDownloadVoiceNotes}
+                    formatTime={formatTime}
+                    onOpenCommentImage={onOpenCommentImage}
+                    onOpenCommentAudio={onOpenCommentAudio}
+                    attachmentCommentCounts={attachmentCommentCounts}
+                    setReplyingTo={setReplyingTo}
+                    setReplyText={setReplyText}
+                    clearReplyRangeSelection={clearReplyRangeSelection}
+                    assets={assets}
+                    onAssetMentionClick={onAssetMentionClick}
+                    editImageInputRef={editImageInputRef}
+                    replyImageInputRef={replyImageInputRef}
+                  />
+                ))}
+              </ThreadList>
             )}
           </div>
         </div>

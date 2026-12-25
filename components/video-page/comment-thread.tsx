@@ -52,6 +52,7 @@ export type CommentEditor = AttachmentHandlers &
     | 'setEditText'
     | 'editTagId'
     | 'setEditTagId'
+    | 'availableTags'
     | 'editImageUrls'
     | 'editImageFiles'
     | 'removeEditImageUrl'
@@ -101,7 +102,6 @@ interface CommentThreadProps extends Pick<
   | 'projectOwnerId'
   | 'startEditingComment'
   | 'startEditingReply'
-  | 'availableTags'
   | 'handleDeleteComment'
   | 'playVoice'
   | 'downloadVoice'
@@ -163,7 +163,6 @@ export const CommentThread = memo(function CommentThread({
   projectOwnerId,
   startEditingComment,
   startEditingReply,
-  availableTags,
   handleDeleteComment,
   playVoice,
   downloadVoice,
@@ -371,7 +370,7 @@ export const CommentThread = memo(function CommentThread({
             >
               <Pencil className="h-3.5 w-3.5" />
             </Button>
-            {availableTags.length > 0 && (
+            {edit.availableTags.length > 0 && (
               <DropdownMenu>
                 <DropdownMenuTrigger asChild>
                   <Button
@@ -381,7 +380,7 @@ export const CommentThread = memo(function CommentThread({
                     style={
                       edit.editTagId
                         ? {
-                            backgroundColor: availableTags.find((t) => t.id === edit.editTagId)
+                            backgroundColor: edit.availableTags.find((t) => t.id === edit.editTagId)
                               ?.color,
                           }
                         : undefined
@@ -389,7 +388,7 @@ export const CommentThread = memo(function CommentThread({
                   >
                     <Tag className="h-3 w-3 mr-1" />
                     {edit.editTagId
-                      ? availableTags.find((t) => t.id === edit.editTagId)?.name || 'Tag'
+                      ? edit.availableTags.find((t) => t.id === edit.editTagId)?.name || 'Tag'
                       : 'Tag'}
                   </Button>
                 </DropdownMenuTrigger>
@@ -400,7 +399,7 @@ export const CommentThread = memo(function CommentThread({
                     {!edit.editTagId && <span className="ml-auto">✓</span>}
                   </DropdownMenuItem>
                   <DropdownMenuSeparator />
-                  {availableTags.map((tag) => (
+                  {edit.availableTags.map((tag) => (
                     <DropdownMenuItem
                       key={tag.id}
                       onClick={() => edit.setEditTagId(tag.id)}
